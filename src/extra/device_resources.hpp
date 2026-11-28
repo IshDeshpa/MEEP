@@ -76,10 +76,6 @@ public:
 };
 
 #ifdef MEEP_ENABLE_GL_INTEROP
-// Owns a GL buffer registered with CUDA. GL context and CUDA device must match,
-// and the GL context must be current during construction, use, and destruction.
-// CUDA may access data() only between map() and unmap(). GL may access the
-// buffer only while it is unmapped. All operations are externally synchronized.
 template<typename T>
 class DeviceVector {
   T *ptr = nullptr;
@@ -95,7 +91,7 @@ public:
   DeviceVector(
     std::size_t initial_capacity,
     cudaStream_t stream
-  ) : sz(0), cap(initial_capacity), render_stream(stream){
+  ) : sz(0), cap(roundCapacity(initial_capacity)), render_stream(stream){
     construct(this->cap);
   }
 
@@ -112,6 +108,17 @@ public:
     }
   }
 
+  GLuint buffer() const { return gl_vbo; }
+  std::size_t size() const { return sz; }
+
+  T *data() const {
+    if (!mapped) throw std::logic_error("DeviceVector::data: buffer is not mapped");
+    void *mapped_ptr = nullptr;
+    std::size_t mapped_bytes = 0;
+    CUDA_CHECK(cudaGraphicsResourceGetMappedPointer(&mapped_ptr, &mapped_bytes, cuda_vbo));
+    return static_cast<T *>(mapped_ptr);
+  }
+
   void map(){
     CUDA_CHECK(cudaGraphicsMapResources(1, &this->cuda_vbo, this->render_stream));
     mapped = true;
@@ -125,7 +132,11 @@ public:
   // Precondition: must be mapped
   void push(const T &value){
     if (!mapped) throw std::logic_error("DeviceVector::push: buffer is not mapped");
-    if (sz >= cap) grow();
+    if (sz >= cap) {
+      if (sz == std::numeric_limits<std::size_t>::max())
+        throw std::length_error("DeviceVector::push: size overflow");
+      grow(sz + 1);
+    }
 
     void *mapped = nullptr;
     std::size_t mapped_bytes = 0;
@@ -161,13 +172,12 @@ public:
   }
 
   // Precondition: must be mapped
-  void grow(){
+  void grow(std::size_t required_size){
     if (!mapped) throw std::logic_error("DeviceVector::grow: buffer is not mapped");
-    if (cap > static_cast<std::size_t>(std::numeric_limits<GLsizeiptr>::max()) / 2 / sizeof(T))
-      throw std::length_error("DeviceVector::grow: capacity overflow");
+    if (required_size <= cap) return;
 
     // Determine new capacity
-    const std::size_t new_cap = cap == 0 ? 1 : cap * 2;
+    const std::size_t new_cap = roundCapacity(required_size);
     std::vector<T> saved(sz);
 
     void *mapped_ptr = nullptr;
@@ -208,6 +218,18 @@ public:
   }
 
 private:
+  static std::size_t roundCapacity(std::size_t requested){
+    const std::size_t max_cap =
+        static_cast<std::size_t>(std::numeric_limits<GLsizeiptr>::max()) / sizeof(T);
+    std::size_t result = 1;
+    if (result > max_cap) throw std::length_error("DeviceVector: capacity overflow");
+    while (result < requested) {
+      if (result > max_cap / 2) throw std::length_error("DeviceVector: capacity overflow");
+      result *= 2;
+    }
+    return result;
+  }
+
   void construct(std::size_t cap){
     if (!this->gl_vbo) glGenBuffers(1, &this->gl_vbo);
     glBindBuffer(GL_ARRAY_BUFFER, this->gl_vbo);

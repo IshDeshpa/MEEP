@@ -54,7 +54,7 @@ ifeq ($(RENDERER),GL)
 GL_CFLAGS ?= $(shell pkg-config --cflags gl glew 2>/dev/null)
 GL_LIBS ?= $(or $(shell pkg-config --libs gl glew 2>/dev/null),-lGLEW -lGL)
 CXXFLAGS += $(GL_CFLAGS)
-LDLIBS += $(GL_LIBS)
+LDLIBS += $(filter-out -lX11,$(GL_LIBS))
 endif
 TARGET   := main
 ARGS     ?=

@@ -11,7 +11,7 @@
 #include <memory>
 
 __global__ void getFaceMasks(DeviceWorldView dwv, uint8_t *face_masks);
-__global__ void fillEntities(DeviceWorldView dwv, const uint8_t *face_masks, const uint32_t *offsets, CellInstance *ent_out, std::size_t world_sz);
+__global__ void fillInstances(DeviceWorldView dwv, const uint8_t *face_masks, const uint32_t *offsets, CellInstance *ent_out, std::size_t world_sz);
 
 bool RendererGL::buildVisibleCells(WorldState &ws){
   // For each cell in the WorldState:
@@ -39,6 +39,18 @@ bool RendererGL::buildVisibleCells(WorldState &ws){
     return false;
   }
 
+  this->instances->map();
+  this->instances->grow(num_refs); // this will grow if necessary
+  fillInstances<<<blocks, threads_per_block, 0, this->render_stream>>>(
+    snapshot,
+    face_masks.data(),
+    offsets.data(),
+    this->instances->data(),
+    world_size
+  );
+  KERNEL_CHECK();
+  this->instances->unmap();
+
   return true;
 }
 
@@ -52,7 +64,7 @@ __global__ void getFaceMasks(DeviceWorldView dwv, uint8_t *face_masks){
   face_masks[ind] = getFaceMask(dwv, coords, cell);
 }
 
-__global__ void fillEntities(DeviceWorldView dwv, const uint8_t *face_masks, const uint32_t *offsets, CellInstance *ent_out, std::size_t world_sz){
+__global__ void fillInstances(DeviceWorldView dwv, const uint8_t *face_masks, const uint32_t *offsets, CellInstance *ent_out, std::size_t world_sz){
   std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
   if(ind >= world_sz) return;
    

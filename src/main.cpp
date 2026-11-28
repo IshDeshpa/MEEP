@@ -2,11 +2,21 @@
 #include "state/state.hpp"
 #include "state/lut.hpp"
 #include "tick/tick.hpp"
+#ifdef MEEP_ENABLE_GL_INTEROP
+#include "renderGL/renderGL.hpp"
+#include "renderGL/window.hpp"
+#include "renderGL/camera.hpp"
+using Camera = CameraGL;
+#else
+#include "render/render.hpp"
+#include "render/window.hpp"
+#endif
 
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <exception>
+#include <future>
 #include <glm/geometric.hpp>
 #include <iostream>
 #include <memory>
@@ -192,7 +202,9 @@ int main(int argc, char* argv[]){
               << ", plus BLOCK shell)" << std::endl;
 
     GameWindow& window = GameWindow::instance();
+#ifndef MEEP_ENABLE_GL_INTEROP
     Renderer& renderer = Renderer::instance();
+#endif
     Camera& camera = Camera::instance();
 
     // start world running function
@@ -205,9 +217,39 @@ int main(int argc, char* argv[]){
     //    which 2 of 4 faces are computed depends on tick_counter & b'0001 (x faces then z faces then repeat)
 
     std::jthread t1{worldTick};
+#ifdef MEEP_ENABLE_GL_INTEROP
+    std::promise<void> render_ready;
+    auto render_startup = render_ready.get_future();
+    std::jthread t2{[&](std::stop_token stop_token) {
+      bool context_initialized = false;
+      bool ready = false;
+      try {
+        window.initGL();
+        context_initialized = true;
+        RendererGL &renderer = RendererGL::instance();
+        render_ready.set_value();
+        ready = true;
+        renderTick(stop_token, window, renderer, *world, world_mutex, render_tick);
+      } catch (...) {
+        if (!ready) render_ready.set_exception(std::current_exception());
+        else {
+          try { throw; }
+          catch (const std::exception &error) {
+            std::cerr << "Render thread failed: " << error.what() << '\n';
+          }
+        }
+      }
+      if (context_initialized) {
+        RendererGL::shutdown();
+        window.shutdownGL();
+      }
+    }};
+    render_startup.get();
+#else
     std::jthread t2{[&](std::stop_token stop_token) {
       renderTick(stop_token, window, renderer, camera, *world, world_mutex, render_tick);
     }};
+#endif
     std::jthread t3{[&](std::stop_token stop_token) {
       inputTick(stop_token, window, camera, mouse_sensitivity);
     }};

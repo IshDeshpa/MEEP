@@ -1,17 +1,30 @@
 #pragma once
 
-#include "renderGL/cube.hpp"
-#include "renderGL/window.hpp"
+#include "extra/device_resources.hpp"
 #include "state/state.hpp"
 #include "state/visual.hpp"
+#include <memory>
+#include <mutex>
+#include <stop_token>
+#include <string>
 #include <vector>
+
+class GameWindow;
+class RendererGL;
+class TickSource;
 
 struct RenderMeshGL{
   RenderMeshGL(std::vector<float> verts, std::vector<unsigned> indices);
+  ~RenderMeshGL();
   GLuint vao = 0;
   GLuint vbo = 0;
   GLuint ebo = 0;
 };
+
+// Call on the thread that owns the current OpenGL context.
+void renderTick(std::stop_token stop_token, GameWindow &window,
+                RendererGL &renderer, WorldState &world,
+                std::mutex &world_mutex, TickSource &render_tick);
 
 struct CellInstance {
   // integer coords
@@ -27,23 +40,28 @@ struct CellInstance {
 
 class RendererGL{
 public:
-  bool render(WorldState &w);
+  void render(WorldState &w);
   bool isGLContextCurrent() const;
   bool buildVisibleCells(WorldState &ws);
   static RendererGL &instance();
+  static void shutdown();
+  // Call with a current OpenGL context. The caller owns the returned object.
+  static GLuint compileShader(GLenum type, const std::string &source);
+  static GLuint createProgram(const std::string &vertexSource,
+                              const std::string &fragmentSource);
 
   RendererGL(const RendererGL &) = delete;
   RendererGL &operator=(const RendererGL &) = delete;
   ~RendererGL();
 
-  cudaStream_t render_stream;
+  cudaStream_t render_stream = nullptr;
   RenderMeshGL cube;
 
 private:
   RendererGL();
+  static std::unique_ptr<RendererGL> &threadInstance();
 
-  cudaGraphicsResource *instances_cuda;
-  GLuint instances_vbo;
-  unsigned instances_capacity = 64;
+  GLuint program = 0;
+  std::unique_ptr<DeviceVector<CellInstance>> instances;
 };
 

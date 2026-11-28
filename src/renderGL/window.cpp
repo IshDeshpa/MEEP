@@ -211,6 +211,12 @@ bool GameWindow::isGLContextCurrent() const {
   return gl_context != nullptr && glXGetCurrentContext() == gl_context;
 }
 
+void GameWindow::swapBuffers(){
+  if (!isGLContextCurrent())
+    throw std::runtime_error("OpenGL context is not current on this thread");
+  glXSwapBuffers(disp, window);
+}
+
 void GameWindow::shutdownGL(){
   if (!gl_context) return;
   if (gl_thread != std::this_thread::get_id())

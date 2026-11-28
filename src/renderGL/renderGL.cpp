@@ -1,43 +1,226 @@
 #include "renderGL/renderGL.hpp"
+#include "extra/device_resources.hpp"
+#include "renderGL/cube.hpp"
 #include "renderGL/window.hpp"
-#include "extra/check.hpp"
+#include "renderGL/camera.hpp"
+#include "tick/tick.hpp"
 #include <cuda_gl_interop.h>
+#include <fstream>
+#include <glm/ext/matrix_float4x4.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <iterator>
 #include <stdexcept>
+
+namespace {
+std::string loadShaderSource(const char *path){
+  std::ifstream file(path, std::ios::binary);
+  if (!file) throw std::runtime_error(std::string("Unable to open shader: ") + path);
+  std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (file.bad()) throw std::runtime_error(std::string("Unable to read shader: ") + path);
+  return source;
+}
+}
+
+void renderTick(std::stop_token stop_token, GameWindow &window,
+                RendererGL &renderer, WorldState &world,
+                std::mutex &world_mutex, TickSource &render_tick){
+  if (!window.isGLContextCurrent())
+    throw std::runtime_error("renderTick requires a current OpenGL context");
+
+  while (!stop_token.stop_requested()) {
+    const auto start = Clock::now();
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    {
+      std::lock_guard lock(world_mutex);
+      renderer.render(world);
+      // The render stream can still be reading world data after the kernel launch.
+      CUDA_CHECK(cudaStreamSynchronize(renderer.render_stream));
+    }
+    window.swapBuffers();
+    render_tick.incAndWait(start);
+  }
+}
 
 bool RendererGL::isGLContextCurrent() const {
   return GameWindow::instance().isGLContextCurrent();
 }
 
-bool RendererGL::render(WorldState &w){
+void RendererGL::render(WorldState &ws){
+  this->buildVisibleCells(ws);
   
-  return true;
+  glUseProgram(this->program);
+
+  glm::mat4 vp = glm::mat4(CameraGL::instance().getVP());
+  GLint vp_location = glGetUniformLocation(program, "uVP");
+  // give the shader VP
+  glUniformMatrix4fv(vp_location, 1, GL_FALSE, glm::value_ptr(vp));
+
+  glBindVertexArray(cube.vao);
+  glDrawElementsInstanced(
+      GL_TRIANGLES,
+      Cube::indices.size(),
+      GL_UNSIGNED_INT,
+      nullptr,
+      this->instances->size()
+  );
+
+  glBindVertexArray(0);
+  glUseProgram(0);
 }
 
 RendererGL &RendererGL::instance(){
-  static RendererGL global_renderer;
-  return global_renderer;
+  auto &renderer = threadInstance();
+  if (!renderer) renderer.reset(new RendererGL());
+  return *renderer;
+}
+
+std::unique_ptr<RendererGL> &RendererGL::threadInstance(){
+  static thread_local std::unique_ptr<RendererGL> renderer;
+  return renderer;
+}
+
+void RendererGL::shutdown(){
+  threadInstance().reset();
+}
+
+GLuint RendererGL::compileShader(GLenum type, const std::string &source){
+  GLuint shader = glCreateShader(type);
+  if (!shader) throw std::runtime_error("Unable to create shader");
+  const char *text = source.c_str();
+  glShaderSource(shader, 1, &text, nullptr);
+  glCompileShader(shader);
+
+  GLint success = GL_FALSE;
+  glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
+  if (!success) {
+    GLint length = 0;
+    glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &length);
+    std::vector<char> log(length > 0 ? length : 1, '\0');
+    glGetShaderInfoLog(shader, static_cast<GLsizei>(log.size()), nullptr, log.data());
+    glDeleteShader(shader);
+    throw std::runtime_error(std::string("Shader compilation failed: ") + log.data());
+  }
+  return shader;
+}
+
+GLuint RendererGL::createProgram(const std::string &vertex_source,
+                                 const std::string &fragment_source){
+  GLuint vertex = compileShader(GL_VERTEX_SHADER, vertex_source);
+  GLuint fragment = 0;
+  try {
+    fragment = compileShader(GL_FRAGMENT_SHADER, fragment_source);
+  } catch (...) {
+    glDeleteShader(vertex);
+    throw;
+  }
+
+  GLuint program = glCreateProgram();
+  if (!program) {
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    throw std::runtime_error("Unable to create shader program");
+  }
+  glAttachShader(program, vertex);
+  glAttachShader(program, fragment);
+  glLinkProgram(program);
+  glDeleteShader(vertex);
+  glDeleteShader(fragment);
+
+  GLint success = GL_FALSE;
+  glGetProgramiv(program, GL_LINK_STATUS, &success);
+  if (!success) {
+    GLint length = 0;
+    glGetProgramiv(program, GL_INFO_LOG_LENGTH, &length);
+    std::vector<char> log(length > 0 ? length : 1, '\0');
+    glGetProgramInfoLog(program, static_cast<GLsizei>(log.size()), nullptr, log.data());
+    glDeleteProgram(program);
+    throw std::runtime_error(std::string("Shader linking failed: ") + log.data());
+  }
+  return program;
 }
 
 RendererGL::RendererGL() : cube(Cube::vertices, Cube::indices){
-  this->instances_cuda = nullptr;
+  CUDA_CHECK(cudaStreamCreate(&render_stream));
+  try {
+    instances = std::make_unique<DeviceVector<CellInstance>>(64, render_stream);
+    const auto vertex_source = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/vert.glsl");
+    const auto fragment_source = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/frag.glsl");
+    program = createProgram(vertex_source, fragment_source);
+  } catch (...) {
+    instances.reset();
+    cudaStreamDestroy(render_stream);
+    throw;
+  }
 
-  glGenBuffers(1, &this->instances_vbo);
-  glBindBuffer(GL_ARRAY_BUFFER, this->instances_vbo);
+  glBindVertexArray(this->cube.vao);
+  glBindBuffer(GL_ARRAY_BUFFER, this->cube.vbo);
 
-  glBufferData(
-    GL_ARRAY_BUFFER,
-    instances_capacity * sizeof(CellInstance),
-    nullptr,
-    GL_DYNAMIC_DRAW
+  // Vertex positions in the shared cube mesh.
+  glVertexAttribPointer(
+    0,
+    3,
+    GL_FLOAT,
+    GL_FALSE,
+    3 * sizeof(float),
+    nullptr
   );
+  glEnableVertexAttribArray(0);
+  glVertexAttribDivisor(0, 0);
 
-  CUDA_CHECK(cudaGraphicsGLRegisterBuffer(&this->instances_cuda, this->instances_vbo, cudaGraphicsRegisterFlagsNone));
+  glBindBuffer(GL_ARRAY_BUFFER, this->instances->buffer());
+
+  // Positions in the instance buffer
+  glVertexAttribIPointer(
+    1,
+    3,
+    GL_INT,
+    sizeof(CellInstance),
+    reinterpret_cast<void *>(offsetof(CellInstance, coord))
+  );
+  glEnableVertexAttribArray(1);
+  glVertexAttribDivisor(1, 1);
+
+  // Colors in the instance buffer
+  glVertexAttribIPointer(
+    2,
+    4,
+    GL_UNSIGNED_BYTE,
+    sizeof(CellInstance),
+    reinterpret_cast<void *>(offsetof(CellInstance, color))
+  );
+  glEnableVertexAttribArray(2);
+  glVertexAttribDivisor(2, 1);
+
+  // Facemask in the instance buffer
+  glVertexAttribIPointer(
+    3,
+    1,
+    GL_UNSIGNED_BYTE,
+    sizeof(CellInstance),
+    reinterpret_cast<void *>(offsetof(CellInstance, facemask))
+  );
+  glEnableVertexAttribArray(3);
+  glVertexAttribDivisor(3, 1);
+
+  glBindVertexArray(0);
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+RendererGL::~RendererGL(){
+  if (program) glDeleteProgram(program);
+  instances.reset();
+  if (render_stream) cudaStreamDestroy(render_stream);
+}
+
+RenderMeshGL::~RenderMeshGL(){
+  if (ebo) glDeleteBuffers(1, &ebo);
+  if (vbo) glDeleteBuffers(1, &vbo);
+  if (vao) glDeleteVertexArrays(1, &vao);
 }
 
 RenderMeshGL::RenderMeshGL(std::vector<float> verts, std::vector<unsigned> indices){
-  RendererGL &r = RendererGL::instance();
-
-  if(!r.isGLContextCurrent()){
+  if(!GameWindow::instance().isGLContextCurrent()){
     throw std::runtime_error("Trying to construct a RenderEntityGL while not on the render thread!");
   }
 
@@ -57,18 +240,6 @@ RenderMeshGL::RenderMeshGL(std::vector<float> verts, std::vector<unsigned> indic
     verts.data(),
     GL_STATIC_DRAW
   );
-
-  // set up the first attribute of a vertex
-  // TODO: maybe take in some attribute description and auto-layout this bit?
-  glVertexAttribPointer(
-    0, // attr loc
-    3, // num components (x, y, z)
-    GL_FLOAT,
-    GL_FALSE, // no normalize
-    3 * sizeof(float), // stride to next vert's attribute
-    nullptr // pos attribute starts at offset 0 in the VBO
-  );
-  glEnableVertexAttribArray(0);
 
   // GL_ELEMENT_ARRAY_BUFFER targets this ebo whenever this vao is used
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);

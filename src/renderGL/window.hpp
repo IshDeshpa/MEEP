@@ -21,6 +21,7 @@ public:
   // to be used by render thread
   void initGL();
   void shutdownGL();
+  void swapBuffers();
   // Call only while context initialization and shutdown are not running.
   bool isGLContextCurrent() const;
 
