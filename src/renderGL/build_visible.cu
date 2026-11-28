@@ -39,8 +39,6 @@ bool RendererGL::buildVisibleCells(WorldState &ws){
     return false;
   }
 
-  if(num_refs > this->capacity)
-
   return true;
 }
 

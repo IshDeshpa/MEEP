@@ -42,6 +42,9 @@ DEFINES  := -DGLM_ENABLE_EXPERIMENTAL -DMEEP_SRC_DIR='"$(CURDIR)"'
 # tick.hpp uses #ifdef, so MEEP_DEBUG must be absent at DEBUG=0.
 DEFINES += $(addprefix -D,$(addsuffix =1,$(DEBUG_FLAGS)))
 DEFINES += -DMEEP_MOUSE_MODE=$(MOUSE_MODE)
+ifeq ($(RENDERER),GL)
+DEFINES += -DMEEP_ENABLE_GL_INTEROP
+endif
 
 CXXFLAGS := --std=c++20 -O3 -Wall -Wextra $(DEFINES) -I$(GLM_DIR) -I.
 # libraries go after the objects on the link line, so they are kept by the linker

@@ -1,9 +1,7 @@
 #include "config.hpp"
-#include "render/render.hpp"
 #include "state/state.hpp"
 #include "state/lut.hpp"
 #include "tick/tick.hpp"
-#include "render/window.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -215,7 +213,7 @@ int main(int argc, char* argv[]){
     }};
 
     // diagnostic thread; put whatever prints in here
-    #ifdef MEEP_DEBUG
+#ifdef MEEP_DEBUG
     std::jthread t4{[&](std::stop_token stop_token){
       while(!stop_token.stop_requested()){
         printf("%s %.2f TPS\n", world_tick.name.c_str(), world_tick.averageTPS(10));
@@ -225,7 +223,7 @@ int main(int argc, char* argv[]){
         std::this_thread::sleep_for(std::chrono::seconds(1));
       }
     }};
-    #endif
+#endif
     
     window.join();
   

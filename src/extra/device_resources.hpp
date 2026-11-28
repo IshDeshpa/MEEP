@@ -1,10 +1,16 @@
 #pragma once
 
+#ifdef MEEP_ENABLE_GL_INTEROP
+#include <GL/glew.h>
+#include <cuda_gl_interop.h>
+#endif
 #include "check.hpp"
 #include <cuda_runtime.h>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 template<typename T>
 class DeviceBuffer{
@@ -68,3 +74,166 @@ public:
     CUDA_CHECK(cudaMemcpy(ptr + index, &value, sizeof(T), cudaMemcpyHostToDevice));
   }
 };
+
+#ifdef MEEP_ENABLE_GL_INTEROP
+// Owns a GL buffer registered with CUDA. GL context and CUDA device must match,
+// and the GL context must be current during construction, use, and destruction.
+// CUDA may access data() only between map() and unmap(). GL may access the
+// buffer only while it is unmapped. All operations are externally synchronized.
+template<typename T>
+class DeviceVector {
+  T *ptr = nullptr;
+  std::size_t sz;
+  std::size_t cap;
+
+  cudaGraphicsResource *cuda_vbo = nullptr;
+  GLuint gl_vbo = 0;
+  cudaStream_t render_stream;
+  bool mapped = false;
+
+public:
+  DeviceVector(
+    std::size_t initial_capacity,
+    cudaStream_t stream
+  ) : sz(0), cap(initial_capacity), render_stream(stream){
+    construct(this->cap);
+  }
+
+  DeviceVector(const DeviceVector &) = delete;
+  DeviceVector &operator=(const DeviceVector &) = delete;
+
+  ~DeviceVector(){
+    try {
+      if (mapped) unmap();
+      unregister();
+      destroy();
+    } catch (...) {
+      // Destructors must not propagate CUDA errors.
+    }
+  }
+
+  void map(){
+    CUDA_CHECK(cudaGraphicsMapResources(1, &this->cuda_vbo, this->render_stream));
+    mapped = true;
+  }
+
+  void unmap(){
+    CUDA_CHECK(cudaGraphicsUnmapResources(1, &this->cuda_vbo, this->render_stream));
+    mapped = false;
+  }
+
+  // Precondition: must be mapped
+  void push(const T &value){
+    if (!mapped) throw std::logic_error("DeviceVector::push: buffer is not mapped");
+    if (sz >= cap) grow();
+
+    void *mapped = nullptr;
+    std::size_t mapped_bytes = 0;
+
+    CUDA_CHECK(cudaGraphicsResourceGetMappedPointer(&mapped, &mapped_bytes, cuda_vbo));
+    if (mapped_bytes / sizeof(T) <= sz) throw std::runtime_error("DeviceVector::push: mapped buffer is too small");
+
+    CUDA_CHECK(cudaMemcpyAsync(static_cast<T *>(mapped) + sz, &value, sizeof(T),
+                               cudaMemcpyHostToDevice, render_stream));
+    CUDA_CHECK(cudaStreamSynchronize(render_stream));
+
+    ++sz;
+  }
+
+  // Precondition: must be mapped
+  T pop(){
+    if (!mapped) throw std::logic_error("DeviceVector::pop: buffer is not mapped");
+    if (sz == 0) throw std::out_of_range("DeviceVector::pop: buffer is empty");
+
+    void *mapped_ptr = nullptr;
+    std::size_t mapped_bytes = 0;
+
+    CUDA_CHECK(cudaGraphicsResourceGetMappedPointer(&mapped_ptr, &mapped_bytes, cuda_vbo));
+    if (mapped_bytes / sizeof(T) < sz) throw std::runtime_error("DeviceVector::pop: mapped buffer is too small");
+
+    T value;
+    CUDA_CHECK(cudaMemcpyAsync(&value, static_cast<T *>(mapped_ptr) + sz - 1, sizeof(T),
+                               cudaMemcpyDeviceToHost, render_stream));
+    CUDA_CHECK(cudaStreamSynchronize(render_stream));
+    --sz;
+
+    return value;
+  }
+
+  // Precondition: must be mapped
+  void grow(){
+    if (!mapped) throw std::logic_error("DeviceVector::grow: buffer is not mapped");
+    if (cap > static_cast<std::size_t>(std::numeric_limits<GLsizeiptr>::max()) / 2 / sizeof(T))
+      throw std::length_error("DeviceVector::grow: capacity overflow");
+
+    // Determine new capacity
+    const std::size_t new_cap = cap == 0 ? 1 : cap * 2;
+    std::vector<T> saved(sz);
+
+    void *mapped_ptr = nullptr;
+    std::size_t mapped_bytes = 0;
+
+    CUDA_CHECK(cudaGraphicsResourceGetMappedPointer(&mapped_ptr, &mapped_bytes, cuda_vbo));
+    if (mapped_bytes / sizeof(T) < sz)
+      throw std::runtime_error("DeviceVector::grow: mapped buffer is too small");
+
+    // Copy data to memory
+    if (sz != 0) {
+      CUDA_CHECK(cudaMemcpyAsync(saved.data(), mapped_ptr, sz * sizeof(T),
+                                 cudaMemcpyDeviceToHost, render_stream));
+      CUDA_CHECK(cudaStreamSynchronize(render_stream));
+    }
+
+    // Keep the GL buffer object so VAO bindings remain valid.
+    unmap();
+    unregister();
+
+    // Construct new buffer at new capacity
+    construct(new_cap);
+    map();
+
+    CUDA_CHECK(cudaGraphicsResourceGetMappedPointer(&mapped_ptr, &mapped_bytes, cuda_vbo));
+    if (mapped_bytes / sizeof(T) < sz)
+      throw std::runtime_error("DeviceVector::grow: new mapped buffer is too small");
+
+    // Copy data from memory to new, bigger vector
+    if (sz != 0) {
+      CUDA_CHECK(cudaMemcpyAsync(mapped_ptr, saved.data(), sz * sizeof(T),
+                                 cudaMemcpyHostToDevice, render_stream));
+      CUDA_CHECK(cudaStreamSynchronize(render_stream));
+    }
+
+    // Set new capacity
+    cap = new_cap;
+  }
+
+private:
+  void construct(std::size_t cap){
+    if (!this->gl_vbo) glGenBuffers(1, &this->gl_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, this->gl_vbo);
+
+    glBufferData(
+      GL_ARRAY_BUFFER,
+      cap * sizeof(T),
+      nullptr,
+      GL_DYNAMIC_DRAW
+    );
+
+    CUDA_CHECK(cudaGraphicsGLRegisterBuffer(&this->cuda_vbo, this->gl_vbo, cudaGraphicsRegisterFlagsNone));
+  }
+
+  void unregister(){
+    if (cuda_vbo) {
+      CUDA_CHECK(cudaGraphicsUnregisterResource(cuda_vbo));
+      cuda_vbo = nullptr;
+    }
+  }
+
+  void destroy(){
+    if (gl_vbo) {
+      glDeleteBuffers(1, &gl_vbo);
+      gl_vbo = 0;
+    }
+  }
+};
+#endif
