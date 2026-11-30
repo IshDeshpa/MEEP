@@ -19,6 +19,7 @@ class Elem(IntEnum):
     EXPLOSION = 10
     SAND = 11
     BOMB = 12
+    # debug elem
     BLOCK = 13
     EMITTER = 14
     VOID = 15
@@ -28,17 +29,18 @@ unused = set()
 properties = {
     Elem.AIR:     {"density": 1, "movable": True},
     Elem.WATER:   {"density": 2, "movable": True},
-    Elem.LAVA:    {"density": 3, "movable": True},
-    Elem.EARTH:   {"density": 4, "movable": True},
-    Elem.NATURE:  {"density": 3, "movable": True},
-    Elem.STEAM:   {"density": 1, "movable": True},
-    Elem.FIRE:    {"density": 1, "movable": True},
+    Elem.LAVA:    {"density": 5, "movable": True},
+    Elem.EARTH:   {"density": 6, "movable": True},
+    Elem.NATURE:  {"density": 4, "movable": True},
+    Elem.STEAM:   {"density": 0, "movable": True},
+    Elem.FIRE:    {"density": 0, "movable": True},
     Elem.ACID:    {"density": 2, "movable": True},
-    Elem.ICE:     {"density": 3, "movable": True},
+    Elem.ICE:     {"density": 2, "movable": True},
     Elem.HOTAIR:  {"density": 0, "movable": True},
-    Elem.EXPLOSION: {"density": 1, "movable": True},
+    # explosion may need a special rule
+    Elem.EXPLOSION: {"density": 0, "movable": True},
     Elem.SAND:    {"density": 3, "movable": True},
-    Elem.BOMB:    {"density": 3, "movable": True},
+    Elem.BOMB:    {"density": 4, "movable": True},
     Elem.BLOCK:   {"density": 0, "movable": False},
     Elem.EMITTER: {"density": 0, "movable": False},
     Elem.VOID:    {"density": 0, "movable": False},
@@ -52,14 +54,64 @@ debug = (Elem.BLOCK, Elem.VOID, Elem.EMITTER)
 # note: block does nothing, emitter spawns stuff in its tile, void replaces all in its tile with air
 # rules[source][neighbour] = result
 
+# void reaction will occur in a separate handler in evaluating the whole tile.
 rules = {
+    Elem.AIR: {
+        Elem.FIRE: Elem.HOTAIR, Elem.LAVA: Elem.HOTAIR
+    },
     Elem.WATER: {
-        Elem.LAVA: Elem.AIR
+        Elem.EARTH: Elem.AIR,
+        Elem.LAVA: Elem.STEAM, Elem.FIRE: Elem.STEAM,
+        Elem.HOTAIR: Elem.STEAM, Elem.NATURE: Elem.NATURE
     },
     Elem.LAVA: {
+        Elem.WATER: Elem.EARTH, Elem.ICE: Elem.EARTH
+    },
+    Elem.EARTH: {
+        Elem.ACID: Elem.AIR,
+        Elem.WATER: Elem.NATURE
+    },
+    Elem.NATURE: {
+        Elem.ACID: Elem.AIR,
+        Elem.FIRE: Elem.FIRE, Elem.LAVA: Elem.FIRE
+    },
+    Elem.STEAM: {},
+    Elem.FIRE: {
+        Elem.WATER: Elem.AIR, Elem.ICE: Elem.AIR
+    },
+    Elem.ACID: {
+        Elem.EXPLOSION: Elem.AIR, Elem.BOMB: Elem.AIR,
+        Elem.WATER: Elem.WATER, 
+        Elem.FIRE: Elem.STEAM, Elem.LAVA: Elem.STEAM
+    },
+    Elem.ICE: {
+        Elem.ACID: Elem.AIR, Elem.LAVA: Elem.AIR,
+        Elem.FIRE: Elem.WATER, Elem.HOTAIR: Elem.WATER
+    },
+    Elem.HOTAIR: {
+        Elem.WATER: Elem.AIR, Elem.ICE: Elem.AIR
+    },
+    Elem.EXPLOSION: {},
+    Elem.SAND: {
+        Elem.ACID: Elem.AIR, 
         Elem.WATER: Elem.EARTH
-    }
+    },
+    Elem.BOMB: {
+        Elem.FIRE: Elem.EXPLOSION, Elem.LAVA: Elem.EXPLOSION, 
+        Elem.EXPLOSION: Elem.EXPLOSION, Elem.ACID: Elem.EXPLOSION
+    },
+    Elem.BLOCK: {},
+    Elem.EMITTER: {},
+    Elem.VOID: {}
 }
+
+# helper to test reaction pairs
+def printReaction(a, b):
+    result_a = react(a, b)
+    result_b = react(b, a)
+
+    print(f"{a.name} + {b.name} -> "
+          f"{result_a.name} + {result_b.name}")
 
 def toElem(value):
     try:
@@ -89,7 +141,7 @@ def encodeTile(elems):
 def chooseEmission(elems):
     counts = {}
     for elem in elems:
-        if elem not in (Elem.WATER, Elem.EARTH, Elem.LAVA):
+        if elem == Elem.AIR or elem in debug:
             continue
         counts[elem] = counts.get(elem, 0) + 1
     if not counts:
@@ -160,12 +212,12 @@ def evalTile(tile):
         emission = chooseEmission(g_original)
         if emission is not None:
             for k in range(4):
-                if g_original[k] == Elem.AIR:
+                if g_original[k] in (Elem.AIR, Elem.STEAM, Elem.HOTAIR):
                     output[k] = emission
 
     if Elem.VOID in g_original:
         for k in range(4):
-            if g_original[k] not in (Elem.AIR, Elem.BLOCK, Elem.VOID, Elem.EMITTER):
+            if g_original[k] not in debug:
                 output[k] = Elem.AIR
 
     return encodeTile(output)
@@ -237,6 +289,56 @@ def main():
     j = loaded[i]
     print("Next Output (tick 2): ")
     printTile(loaded[j])
+
+    elems = list(Elem)
+
+    for i, a in enumerate(elems):
+        for b in elems[i:]:
+            printReaction(a, b)
+
+    # 1. Water and lava fall: neither should react.
+    tile = encodeTile([
+        Elem.WATER, Elem.LAVA,
+        Elem.AIR,   Elem.AIR,
+    ])
+    assert decodeTile(evalTile(tile)) == [
+        Elem.AIR,   Elem.AIR,
+        Elem.WATER, Elem.LAVA,
+    ]
+
+    # 2. Water and lava stay still on blocks: they should react.
+    tile = encodeTile([
+        Elem.WATER, Elem.LAVA,
+        Elem.BLOCK, Elem.BLOCK,
+    ])
+    assert decodeTile(evalTile(tile)) == [
+        Elem.STEAM, Elem.EARTH,
+        Elem.BLOCK, Elem.BLOCK,
+    ]
+
+    # 3. Earth sinks through water.
+    tile = encodeTile([
+        Elem.EARTH, Elem.BLOCK,
+        Elem.WATER, Elem.BLOCK,
+    ])
+    assert decodeTile(evalTile(tile)) == [
+        Elem.WATER, Elem.BLOCK,
+        Elem.EARTH, Elem.BLOCK,
+    ]
+
+    print("Movement and reaction checks passed.")
+
+    tile = encodeTile([
+    Elem.EMITTER, Elem.EXPLOSION,
+    Elem.AIR,     Elem.VOID,
+    ])
+
+    assert decodeTile(evalTile(tile)) == [
+        Elem.EMITTER, Elem.AIR,
+        Elem.AIR,     Elem.VOID,
+    ]
+
+    print("Void overrides emission: PASS")
 
 
 if __name__ == "__main__":
