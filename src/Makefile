@@ -8,6 +8,16 @@ LUT := build/lut.bin
 # subfolders whose sources are compiled in; includes are relative to src/
 # (e.g. #include "render/camera.h")
 RENDERER ?= GL
+FORCE_GLX ?= 0
+FORCE_HOST_COPY ?= 0
+ifneq ($(FORCE_HOST_COPY),0)
+ifneq ($(FORCE_HOST_COPY),1)
+$(error FORCE_HOST_COPY must be 0 or 1)
+endif
+endif
+ifneq ($(filter $(FORCE_GLX),0 1),$(FORCE_GLX))
+$(error FORCE_GLX must be 0 or 1)
+endif
 ifeq ($(RENDERER),CUDA)
 RENDER_MODULE := render
 else ifeq ($(RENDERER),GL)
@@ -54,6 +64,12 @@ DEFINES += -DMEEP_SHADER_DEFINES='"$(SHADER_DEFINES)"'
 # tick.hpp uses #ifdef, so MEEP_DEBUG must be absent at DEBUG=0.
 DEFINES += $(addprefix -D,$(addsuffix =1,$(DEBUG_FLAGS)))
 DEFINES += -DMEEP_MOUSE_MODE=$(MOUSE_MODE)
+ifeq ($(FORCE_GLX),1)
+DEFINES += -DMEEP_FORCE_GLX=true
+endif
+ifeq ($(FORCE_HOST_COPY),1)
+DEFINES += -DMEEP_FORCE_HOST_COPY=1
+endif
 ifeq ($(RENDERER),GL)
 DEFINES += -DMEEP_ENABLE_GL_INTEROP
 endif
@@ -229,7 +245,7 @@ $(TARGET): $(OBJS) build/main.mode | $(LUT)
 
 build/main.mode: force-main-mode
 	@mkdir -p $(dir $@)
-	@printf '%s\n' 'BACKEND=$(BACKEND) RENDERER=$(RENDERER) DEBUG=$(DEBUG) SANITIZER=$(SANITIZER) FLAGS=$(DEBUG_FLAGS) MOUSE_MODE=$(MOUSE_MODE) LDLIBS=$(LDLIBS)' > $@.tmp
+	@printf '%s\n' 'BACKEND=$(BACKEND) RENDERER=$(RENDERER) FORCE_GLX=$(FORCE_GLX) DEBUG=$(DEBUG) SANITIZER=$(SANITIZER) FLAGS=$(DEBUG_FLAGS) MOUSE_MODE=$(MOUSE_MODE) LDLIBS=$(LDLIBS)' > $@.tmp
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
 
@@ -351,6 +367,8 @@ help:
 	@echo "  FEATURES=$(FEATURES)    comma-separated feature names (e.g. FOO,BAR)"
 	@echo "  MOUSE_MODE=$(MOUSE_MODE)        0: X11, 1: WSL, 2: Xpra"
 	@echo "  RENDERER=$(RENDERER)       CUDA | GL (selects render/ or renderGL/)"
+	@echo "  FORCE_GLX=$(FORCE_GLX)       1: use GLX without trying EGL"
+	@echo "  FORCE_HOST_COPY=$(FORCE_HOST_COPY)  1: disable CUDA-OpenGL interop"
 	@echo "  GL_CFLAGS=$(GL_CFLAGS) GL_LIBS=$(GL_LIBS) (override OpenGL flags for RENDERER=GL)"
 	@echo "  SANITIZER=$(SANITIZER)  address | thread"
 	@echo "  VALGRIND_FLAGS=$(VALGRIND_FLAGS)"

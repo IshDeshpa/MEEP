@@ -70,6 +70,11 @@ compatible table without rebuilding, for example
 also defaults to alpha using its absolute source-tree path. The old `src/lut.bin`
 is unused unless explicitly selected at runtime.
 
+The GL renderer chooses CUDA–OpenGL interop when available and otherwise copies
+instance data through host memory. For WSL, `make FORCE_GLX=1` selects GLX;
+`FORCE_HOST_COPY=1` forces the host-copy path for testing. The selected transfer
+mode is printed at startup.
+
 Click the window to capture input; Escape releases it. Select the mouse input
 mode at build time with `MOUSE_MODE`: `0` is normal X11 (the default), `1` is
 the WSL absolute-pointer workaround, and `2` is the Xpra workaround. For example,

@@ -28,6 +28,9 @@ using Camera = CameraGL;
 TickSource world_tick{WORLD_TICK_RATE, "world"};
 TickSource render_tick{RENDER_TICK_RATE, "render"};
 TickSource input_tick{INPUT_TICK_RATE, "input"};
+#ifdef MEEP_ENABLE_GL_INTEROP
+std::atomic<int> world_tick_speed{static_cast<int>(std::clamp(WORLD_TICK_RATE, 0.0f, 100.0f))};
+#endif
 
 std::unique_ptr<WorldState> world;
 std::unique_ptr<LUT> lut;
@@ -81,7 +84,7 @@ void inputTick(std::stop_token stop_token, GameWindow& window, Camera& camera,
 void worldTick(std::stop_token stop_token) {
   while (!stop_token.stop_requested()) {
 #ifdef MEEP_ENABLE_GL_INTEROP
-    const TickRate rate = static_cast<TickRate>(GameWindow::instance().tickSpeed());
+    const TickRate rate = static_cast<TickRate>(world_tick_speed.load());
 #else
     const TickRate rate = WORLD_TICK_RATE;
 #endif
@@ -208,6 +211,9 @@ int main(int argc, char* argv[]){
               << ", plus BLOCK shell)" << std::endl;
 
     GameWindow& window = GameWindow::instance();
+#ifdef MEEP_ENABLE_GL_INTEROP
+    window.initSlider(world_tick_speed, 0, 10, "Ticks per second");
+#endif
 #ifndef MEEP_ENABLE_GL_INTEROP
     Renderer& renderer = Renderer::instance();
 #endif

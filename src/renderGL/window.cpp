@@ -1,10 +1,13 @@
 #include "renderGL/window.hpp"
 #include "config.hpp"
 #include <GL/glew.h>
+#include <GL/glx.h>
+#include <GL/glxext.h>
 #include <EGL/eglext.h>
 #include <cuda_runtime_api.h>
+#include <cuda_gl_interop.h>
 #include <cstdlib>
-#include <algorithm>
+#include <cstdio>
 #include <vector>
 #include <X11/X.h>
 #include <X11/Xlib.h>
@@ -22,7 +25,6 @@ GameWindow &GameWindow::instance(){
 }
 
 GameWindow::GameWindow(){
-   tick_speed.store(static_cast<int>(std::clamp(WORLD_TICK_RATE, 0.0f, 100.0f)));
    if (XInitThreads() == 0) {
       throw std::runtime_error("Unable to initialize Xlib threads!");
    }
@@ -96,35 +98,87 @@ GameWindow::~GameWindow(){
 }
 
 void GameWindow::initGL(){
-  if (gl_context != EGL_NO_CONTEXT) throw std::runtime_error("GL context is already initialized");
-
-  auto query_devices = reinterpret_cast<PFNEGLQUERYDEVICESEXTPROC>(eglGetProcAddress("eglQueryDevicesEXT"));
-  auto query_device = reinterpret_cast<PFNEGLQUERYDEVICEATTRIBEXTPROC>(eglGetProcAddress("eglQueryDeviceAttribEXT"));
-  auto platform_display = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
-  if (!query_devices || !query_device || !platform_display)
-    throw std::runtime_error("EGL device enumeration is unavailable");
+  if (gl_context != EGL_NO_CONTEXT || glx_context) throw std::runtime_error("GL context is already initialized");
 
   int cuda_device = 0;
   if (cudaGetDevice(&cuda_device) != cudaSuccess)
     throw std::runtime_error("Unable to query the current CUDA device");
+#if !defined(MEEP_FORCE_GLX) || !MEEP_FORCE_GLX
+  auto query_devices = reinterpret_cast<PFNEGLQUERYDEVICESEXTPROC>(eglGetProcAddress("eglQueryDevicesEXT"));
+  auto query_device = reinterpret_cast<PFNEGLQUERYDEVICEATTRIBEXTPROC>(eglGetProcAddress("eglQueryDeviceAttribEXT"));
+  auto platform_display = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
   EGLint count = 0;
-  if (!query_devices(0, nullptr, &count) || count <= 0)
-    throw std::runtime_error("No EGL devices found");
-  std::vector<EGLDeviceEXT> devices(count);
-  if (!query_devices(count, devices.data(), &count))
-    throw std::runtime_error("Unable to enumerate EGL devices");
-  for (EGLint i = 0; i < count; ++i) {
-    EGLAttrib ordinal = -1;
-    if (query_device(devices[i], EGL_CUDA_DEVICE_NV, &ordinal) && ordinal == cuda_device) {
-      egl_display = platform_display(EGL_PLATFORM_DEVICE_EXT, devices[i], nullptr);
-      if (egl_display != EGL_NO_DISPLAY && eglInitialize(egl_display, nullptr, nullptr)) break;
-      egl_display = EGL_NO_DISPLAY;
+  if (query_devices && query_device && platform_display &&
+      query_devices(0, nullptr, &count) && count > 0) {
+    std::vector<EGLDeviceEXT> devices(count);
+    if (query_devices(count, devices.data(), &count)) {
+      for (EGLint i = 0; i < count; ++i) {
+        EGLAttrib ordinal = -1;
+        if (query_device(devices[i], EGL_CUDA_DEVICE_NV, &ordinal) && ordinal == cuda_device) {
+          EGLDisplay candidate = platform_display(EGL_PLATFORM_DEVICE_EXT, devices[i], nullptr);
+          if (candidate != EGL_NO_DISPLAY && eglInitialize(candidate, nullptr, nullptr)) {
+            egl_display = candidate;
+            break;
+          }
+        }
+      }
     }
   }
-  if (egl_display == EGL_NO_DISPLAY)
-    throw std::runtime_error("No EGL device matches the current CUDA device; NVIDIA EGL graphics support is required");
+#endif
 
-  try {
+  if (egl_display == EGL_NO_DISPLAY || MEEP_FORCE_GLX){
+    // set up with regular glx context
+    printf("No EGL found; falling back to GLX\n");
+
+    const int fb_attributes[] = {
+    GLX_X_RENDERABLE,   True,
+    GLX_DRAWABLE_TYPE,  GLX_PBUFFER_BIT,
+    GLX_RENDER_TYPE,    GLX_RGBA_BIT,
+    GLX_RED_SIZE,       8,
+    GLX_GREEN_SIZE,     8,
+    GLX_BLUE_SIZE,      8,
+    None
+    };
+
+    int count = 0;
+    GLXFBConfig* configs = glXChooseFBConfig(
+        this->disp, this->screen, fb_attributes, &count
+    );
+
+    if(count == 0 || configs == nullptr){
+      throw std::runtime_error("No GLX valid config found");
+    }
+
+    auto create_context = reinterpret_cast<PFNGLXCREATECONTEXTATTRIBSARBPROC>(
+        glXGetProcAddressARB(reinterpret_cast<const GLubyte *>("glXCreateContextAttribsARB")));
+    const char *extensions = glXQueryExtensionsString(disp, screen);
+    const std::string extension_list = extensions ? std::string(" ") + extensions + " " : "";
+    if (!create_context || extension_list.find(" GLX_ARB_create_context ") == std::string::npos ||
+        extension_list.find(" GLX_ARB_create_context_profile ") == std::string::npos) {
+      XFree(configs);
+      throw std::runtime_error("GLX context creation or core profile extension unavailable");
+    }
+    const int context_attribs[] = {
+      GLX_CONTEXT_MAJOR_VERSION_ARB, 3,
+      GLX_CONTEXT_MINOR_VERSION_ARB, 3,
+      GLX_CONTEXT_PROFILE_MASK_ARB, GLX_CONTEXT_CORE_PROFILE_BIT_ARB,
+      None
+    };
+
+    const int pbuffer_attribs[] = { GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None };
+
+    glx_pbuffer = glXCreatePbuffer(disp, configs[0], pbuffer_attribs);
+    if (glx_pbuffer)
+      glx_context = create_context(disp, configs[0], nullptr, True, context_attribs);
+
+    XFree(configs);
+
+    if (!glx_pbuffer || !glx_context || !glXMakeContextCurrent(disp, glx_pbuffer, glx_pbuffer, glx_context)) {
+      destroyGLContext();
+      throw std::runtime_error("Unable to create or activate GLX OpenGL 3.3 context");
+    }
+  } else {
+    try {
     if (!eglBindAPI(EGL_OPENGL_API)) throw std::runtime_error("Unable to bind EGL OpenGL API");
     const EGLint config_attributes[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
       EGL_OPENGL_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
@@ -140,7 +194,22 @@ void GameWindow::initGL(){
     gl_context = eglCreateContext(egl_display, config, EGL_NO_CONTEXT, context_attributes);
     if (gl_context == EGL_NO_CONTEXT || !eglMakeCurrent(egl_display, egl_surface, egl_surface, gl_context))
       throw std::runtime_error("Unable to create or activate EGL OpenGL 3.3 context");
+    } catch (...) {
+      destroyGLContext();
+      throw;
+    }
+  }
 
+  try {
+    unsigned int gl_device_count = 0;
+    int gl_devices[32];
+    const cudaError_t device_status = cudaGLGetDevices(&gl_device_count, gl_devices, 32, cudaGLDeviceListAll);
+    if (device_status != cudaSuccess) cudaGetLastError();
+    bool cuda_matches = false;
+    if (device_status == cudaSuccess) {
+      for (unsigned int i = 0; i < gl_device_count && i < 32; ++i)
+        if (gl_devices[i] == cuda_device) cuda_matches = true;
+    }
     glewExperimental = GL_TRUE;
     const GLenum status = glewInit();
     // Standard Linux GLEW also initializes GLX, which has no current context here.
@@ -149,6 +218,29 @@ void GameWindow::initGL(){
                                reinterpret_cast<const char *>(glewGetErrorString(status)));
     if (!GLEW_VERSION_3_3) throw std::runtime_error("OpenGL 3.3 is unavailable");
     glGetError(); // GLEW may leave an error in core contexts.
+#ifdef MEEP_FORCE_HOST_COPY
+    cuda_matches = false;
+#endif
+    if (cuda_matches) {
+      GLuint probe = 0;
+      cudaGraphicsResource *resource = nullptr;
+      glGenBuffers(1, &probe);
+      glBindBuffer(GL_ARRAY_BUFFER, probe);
+      glBufferData(GL_ARRAY_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
+      const cudaError_t probe_status = cudaGraphicsGLRegisterBuffer(&resource, probe, cudaGraphicsRegisterFlagsNone);
+      if (probe_status == cudaSuccess) {
+        if (cudaGraphicsUnregisterResource(resource) != cudaSuccess) {
+          glDeleteBuffers(1, &probe);
+          throw std::runtime_error("Unable to unregister CUDA-OpenGL probe buffer");
+        }
+      } else {
+        cuda_matches = false;
+        cudaGetLastError();
+      }
+      glDeleteBuffers(1, &probe);
+    }
+    cuda_gl_interop = cuda_matches;
+    std::fprintf(stderr, "OpenGL buffer transfer: %s\n", cuda_gl_interop ? "CUDA interop" : "host copy");
 
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
@@ -179,23 +271,20 @@ void GameWindow::initGL(){
     ui_last_frame = std::chrono::steady_clock::now();
     gl_thread = std::this_thread::get_id();
   } catch (...) {
-    if (eglGetCurrentContext() == gl_context && gl_context != EGL_NO_CONTEXT) {
+    if (isGLContextCurrent()) {
       if (depth_buffer) glDeleteRenderbuffers(1, &depth_buffer);
       if (color_buffer) glDeleteTextures(1, &color_buffer);
       if (framebuffer) glDeleteFramebuffers(1, &framebuffer);
-      eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     }
-    if (gl_context != EGL_NO_CONTEXT) eglDestroyContext(egl_display, gl_context);
-    if (egl_surface != EGL_NO_SURFACE) eglDestroySurface(egl_display, egl_surface);
-    eglTerminate(egl_display);
-    gl_context = EGL_NO_CONTEXT; egl_surface = EGL_NO_SURFACE; egl_display = EGL_NO_DISPLAY;
+    destroyGLContext();
     framebuffer = color_buffer = depth_buffer = 0;
     throw;
   }
 }
 
 bool GameWindow::isGLContextCurrent() const {
-  return gl_context != EGL_NO_CONTEXT && eglGetCurrentContext() == gl_context;
+  return (gl_context != EGL_NO_CONTEXT && eglGetCurrentContext() == gl_context) ||
+         (glx_context && glXGetCurrentContext() == glx_context);
 }
 
 void GameWindow::bindFramebuffer(){
@@ -237,8 +326,11 @@ void GameWindow::present(){
   ui_left.store(ui_pos.x); ui_top.store(ui_pos.y);
   ui_right.store(ui_pos.x + ui_size.x); ui_bottom.store(ui_pos.y + ui_size.y);
 
-  int speed = tick_speed.load();
-  if (ImGui::SliderInt("Ticks per second", &speed, 0, 100)) tick_speed.store(speed);
+  {
+    std::lock_guard lock(sliders_mutex);
+    for (auto &slider : sliders) slider();
+  }
+
   ImGui::End();
   ImGui::Render();
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
@@ -266,22 +358,40 @@ void GameWindow::present(){
   XFlush(disp);
 }
 
+void GameWindow::addSlider(std::function<void()> slider){
+  std::lock_guard lock(sliders_mutex);
+  sliders.push_back(std::move(slider));
+}
+
 void GameWindow::shutdownGL(){
-  if (gl_context == EGL_NO_CONTEXT) return;
+  if (gl_context == EGL_NO_CONTEXT && !glx_context) return;
   if (gl_thread != std::this_thread::get_id() || !isGLContextCurrent())
-    throw std::runtime_error("EGL context must be current on its owning thread");
+    throw std::runtime_error("OpenGL context must be current on its owning thread");
   ImGui_ImplOpenGL3_Shutdown();
   ImGui::DestroyContext();
   glDeleteRenderbuffers(1, &depth_buffer);
   glDeleteTextures(1, &color_buffer);
   glDeleteFramebuffers(1, &framebuffer);
   framebuffer = color_buffer = depth_buffer = 0;
-  eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-  eglDestroyContext(egl_display, gl_context);
-  eglDestroySurface(egl_display, egl_surface);
-  eglTerminate(egl_display);
-  gl_context = EGL_NO_CONTEXT; egl_surface = EGL_NO_SURFACE; egl_display = EGL_NO_DISPLAY;
+  destroyGLContext();
   gl_thread = {};
+}
+
+void GameWindow::destroyGLContext(){
+  if (glx_context) {
+    if (glXGetCurrentContext() == glx_context) glXMakeContextCurrent(disp, None, None, nullptr);
+    glXDestroyContext(disp, glx_context);
+    glx_context = nullptr;
+  }
+  if (glx_pbuffer) { glXDestroyPbuffer(disp, glx_pbuffer); glx_pbuffer = 0; }
+  if (egl_display != EGL_NO_DISPLAY) {
+    if (gl_context != EGL_NO_CONTEXT && eglGetCurrentContext() == gl_context)
+      eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (gl_context != EGL_NO_CONTEXT) eglDestroyContext(egl_display, gl_context);
+    if (egl_surface != EGL_NO_SURFACE) eglDestroySurface(egl_display, egl_surface);
+    eglTerminate(egl_display);
+    gl_context = EGL_NO_CONTEXT; egl_surface = EGL_NO_SURFACE; egl_display = EGL_NO_DISPLAY;
+  }
 }
 
 bool GameWindow::isPressed(char c, const std::bitset<256>& state, bool shift){

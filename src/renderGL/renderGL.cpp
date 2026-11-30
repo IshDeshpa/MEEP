@@ -195,8 +195,8 @@ GLuint RendererGL::createProgram(const std::string &vertex_source,
 RendererGL::RendererGL() : cube(Cube::vertices, Cube::indices){
   CUDA_CHECK(cudaStreamCreate(&render_stream));
   try {
-    this->opaque_instances = std::make_unique<DeviceVector<CellInstance>>(64, render_stream);
-    this->transparent_instances_sorted = std::make_unique<DeviceVector<CellInstance>>(64, render_stream);
+    this->opaque_instances = std::make_unique<DeviceVector<CellInstance>>(64, render_stream, GameWindow::instance().usesCudaGLInterop());
+    this->transparent_instances_sorted = std::make_unique<DeviceVector<CellInstance>>(64, render_stream, GameWindow::instance().usesCudaGLInterop());
 
     const auto vertex_source = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/vert.glsl");
     const auto fragment_source = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/frag.glsl");
