@@ -3,11 +3,13 @@
 #include "extra/device_resources.hpp"
 #include "state/state.hpp"
 #include "state/visual.hpp"
+#include <glm/ext/matrix_float4x4.hpp>
 #include <memory>
 #include <mutex>
 #include <stop_token>
 #include <string>
 #include <vector>
+#include <utility>
 
 class GameWindow;
 class RendererGL;
@@ -38,17 +40,33 @@ struct CellInstance {
   // any other data that may need to be associated with a SPECIFIC instance of a cell for rendering
 };
 
+template<typename T>
+using DeviceBufferPtr = std::unique_ptr<DeviceBuffer<T>>;
+
+template<typename T>
+DeviceBufferPtr<T> makeDeviceBuffer(std::size_t count){
+  return std::make_unique<DeviceBuffer<T>>(count);
+}
+
+template<typename T>
+using DeviceVectorPtr = std::unique_ptr<DeviceVector<T>>;
+
+template<typename T>
+DeviceVectorPtr<T> makeDeviceVector(std::size_t cap, cudaStream_t stream){
+  return std::make_unique<DeviceVector<T>>(cap, stream);
+}
+
 class RendererGL{
 public:
-  void render(WorldState &w);
+  void render(WorldState &w, std::mutex &world_mutex);
   bool isGLContextCurrent() const;
-  bool buildVisibleCells(WorldState &ws);
+  DeviceBufferPtr<CellInstance> buildVisibleCells(WorldState &ws);
   static RendererGL &instance();
   static void shutdown();
   // Call with a current OpenGL context. The caller owns the returned object.
   static GLuint compileShader(GLenum type, const std::string &source);
-  static GLuint createProgram(const std::string &vertexSource,
-                              const std::string &fragmentSource);
+  static GLuint createProgram(const std::string &vertex_source,
+                              const std::string &fragment_source);
 
   RendererGL(const RendererGL &) = delete;
   RendererGL &operator=(const RendererGL &) = delete;
@@ -60,8 +78,14 @@ public:
 private:
   RendererGL();
   static std::unique_ptr<RendererGL> &threadInstance();
+  // Exclusive scan of nonzero bytes; returns their count.
+  unsigned scanByteNaiveLaunch(DeviceBuffer<uint8_t> &input, DeviceBuffer<uint32_t> &output,
+                               std::size_t sz);
+  DeviceBufferPtr<CellInstance> splitTransparentCells(DeviceBufferPtr<CellInstance> visible_instances);
+  void sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_instances, glm::mat4 view);
 
   GLuint program = 0;
-  std::unique_ptr<DeviceVector<CellInstance>> instances;
+  DeviceVectorPtr<CellInstance> opaque_instances;
+  DeviceVectorPtr<CellInstance> transparent_instances_sorted;
 };
 

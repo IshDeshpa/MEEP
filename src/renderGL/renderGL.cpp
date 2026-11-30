@@ -10,15 +10,14 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <iterator>
 #include <stdexcept>
+#include <utility>
 
-namespace {
-std::string loadShaderSource(const char *path){
+static std::string loadShaderSource(const char *path){
   std::ifstream file(path, std::ios::binary);
   if (!file) throw std::runtime_error(std::string("Unable to open shader: ") + path);
   std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
   if (file.bad()) throw std::runtime_error(std::string("Unable to read shader: ") + path);
   return source;
-}
 }
 
 void renderTick(std::stop_token stop_token, GameWindow &window,
@@ -29,15 +28,11 @@ void renderTick(std::stop_token stop_token, GameWindow &window,
 
   while (!stop_token.stop_requested()) {
     const auto start = Clock::now();
+    window.bindFramebuffer();
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    {
-      std::lock_guard lock(world_mutex);
-      renderer.render(world);
-      // The render stream can still be reading world data after the kernel launch.
-      CUDA_CHECK(cudaStreamSynchronize(renderer.render_stream));
-    }
-    window.swapBuffers();
+    renderer.render(world, world_mutex);
+    window.present();
     render_tick.incAndWait(start);
   }
 }
@@ -46,25 +41,64 @@ bool RendererGL::isGLContextCurrent() const {
   return GameWindow::instance().isGLContextCurrent();
 }
 
-void RendererGL::render(WorldState &ws){
-  this->buildVisibleCells(ws);
+void RendererGL::render(WorldState &ws, std::mutex &world_mutex){
+  DeviceBufferPtr<CellInstance> visible_instances;
+  {
+    std::lock_guard lock(world_mutex);
+    visible_instances = buildVisibleCells(ws);
+    // Finish GPU reads of the world before allowing updates or buffer swaps.
+    CUDA_CHECK(cudaStreamSynchronize(render_stream));
+  }
+  glm::mat4 view = glm::mat4(CameraGL::instance().getV());
+
+  if(visible_instances){
+    auto transparent = splitTransparentCells(std::move(visible_instances));
+    sortTransparentCells(std::move(transparent), view);
+  } else {
+    opaque_instances->setSize(0);
+    transparent_instances_sorted->setSize(0);
+  }
   
   glUseProgram(this->program);
 
-  glm::mat4 vp = glm::mat4(CameraGL::instance().getVP());
+  glm::mat4 vp = glm::mat4(CameraGL::instance().getP()) * view;
   GLint vp_location = glGetUniformLocation(program, "uVP");
+
   // give the shader VP
   glUniformMatrix4fv(vp_location, 1, GL_FALSE, glm::value_ptr(vp));
 
   glBindVertexArray(cube.vao);
+
+  // just a little helper
+  auto bindInstances = [](GLuint buffer) {
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glVertexAttribIPointer(1, 3, GL_INT, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, coord)));
+    glVertexAttribIPointer(2, 4, GL_UNSIGNED_BYTE, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, color)));
+    glVertexAttribIPointer(3, 1, GL_UNSIGNED_BYTE, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, facemask)));
+  };
+
+  glEnable(GL_DEPTH_TEST);
+  glDepthMask(GL_TRUE);
+  glDisable(GL_BLEND);
+  bindInstances(opaque_instances->buffer());
   glDrawElementsInstanced(
       GL_TRIANGLES,
       Cube::indices.size(),
       GL_UNSIGNED_INT,
       nullptr,
-      this->instances->size()
+      this->opaque_instances->size()
   );
 
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glDepthMask(GL_FALSE);
+  bindInstances(transparent_instances_sorted->buffer());
+  glDrawElementsInstanced(GL_TRIANGLES, Cube::indices.size(), GL_UNSIGNED_INT,
+                          nullptr, transparent_instances_sorted->size());
+  glDepthMask(GL_TRUE);
+  glDisable(GL_BLEND);
+
+  // disable shit
   glBindVertexArray(0);
   glUseProgram(0);
 }
@@ -143,12 +177,15 @@ GLuint RendererGL::createProgram(const std::string &vertex_source,
 RendererGL::RendererGL() : cube(Cube::vertices, Cube::indices){
   CUDA_CHECK(cudaStreamCreate(&render_stream));
   try {
-    instances = std::make_unique<DeviceVector<CellInstance>>(64, render_stream);
+    this->opaque_instances = std::make_unique<DeviceVector<CellInstance>>(64, render_stream);
+    this->transparent_instances_sorted = std::make_unique<DeviceVector<CellInstance>>(64, render_stream);
+
     const auto vertex_source = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/vert.glsl");
     const auto fragment_source = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/frag.glsl");
     program = createProgram(vertex_source, fragment_source);
   } catch (...) {
-    instances.reset();
+    opaque_instances.reset();
+    transparent_instances_sorted.reset();
     cudaStreamDestroy(render_stream);
     throw;
   }
@@ -168,7 +205,7 @@ RendererGL::RendererGL() : cube(Cube::vertices, Cube::indices){
   glEnableVertexAttribArray(0);
   glVertexAttribDivisor(0, 0);
 
-  glBindBuffer(GL_ARRAY_BUFFER, this->instances->buffer());
+  glBindBuffer(GL_ARRAY_BUFFER, this->opaque_instances->buffer());
 
   // Positions in the instance buffer
   glVertexAttribIPointer(
@@ -209,7 +246,8 @@ RendererGL::RendererGL() : cube(Cube::vertices, Cube::indices){
 
 RendererGL::~RendererGL(){
   if (program) glDeleteProgram(program);
-  instances.reset();
+  opaque_instances.reset();
+  transparent_instances_sorted.reset();
   if (render_stream) cudaStreamDestroy(render_stream);
 }
 

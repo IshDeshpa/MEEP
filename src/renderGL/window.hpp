@@ -1,7 +1,8 @@
 #pragma once
 
 #include <GL/glew.h>
-#include <GL/glx.h>
+#include <EGL/egl.h>
+#include <vector>
 #include "mouse/mouse.hpp"
 #include <X11/Xutil.h>
 #include <bitset>
@@ -21,7 +22,8 @@ public:
   // to be used by render thread
   void initGL();
   void shutdownGL();
-  void swapBuffers();
+  void bindFramebuffer();
+  void present();
   // Call only while context initialization and shutdown are not running.
   bool isGLContextCurrent() const;
 
@@ -40,9 +42,15 @@ private:
   Display *disp = nullptr;
   int screen = 0;
   Window window = 0;
-  Colormap cmap = 0;
-  GLXFBConfig config = nullptr;
-  GLXContext gl_context = nullptr;
+  GC gc = nullptr;
+  XImage *image = nullptr;
+  EGLDisplay egl_display = EGL_NO_DISPLAY;
+  EGLContext gl_context = EGL_NO_CONTEXT;
+  EGLSurface egl_surface = EGL_NO_SURFACE;
+  GLuint framebuffer = 0;
+  GLuint color_buffer = 0;
+  GLuint depth_buffer = 0;
+  std::vector<unsigned char> pixels;
   std::thread::id gl_thread;
   Atom wm_delete = None;
   MouseInput mouse;

@@ -44,7 +44,7 @@ bool stateToWorldLaunch(WorldState &ws){
   // }
 #endif
 
-  unsigned num_refs = scanByteNaiveLaunch(face_bitmasks, offsets, blocks, threads_per_block);
+  unsigned num_refs = scanByteNaiveLaunch(face_bitmasks, offsets, world_size);
 
 #if defined(MEEP_DEBUG_RENDER_TRACE) && MEEP_DEBUG_RENDER_TRACE
   // cudaDeviceSynchronize();

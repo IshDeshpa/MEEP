@@ -111,6 +111,12 @@ public:
   GLuint buffer() const { return gl_vbo; }
   std::size_t size() const { return sz; }
 
+  // Record elements written directly through data(); does not initialize them.
+  void setSize(std::size_t count){
+    if (count > cap) throw std::length_error("DeviceVector::setSize: exceeds capacity");
+    sz = count;
+  }
+
   T *data() const {
     if (!mapped) throw std::logic_error("DeviceVector::data: buffer is not mapped");
     void *mapped_ptr = nullptr;

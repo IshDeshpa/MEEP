@@ -30,10 +30,11 @@ __host__ __device__ const glm::dmat4 DeviceEntity::toTransform(
 }
 
 // Scan byte array (prefix-sum) and return total of input array as well
-unsigned scanByteNaiveLaunch(DeviceBuffer<uint8_t> &gpu_in, DeviceBuffer<uint32_t> &gpu_out, unsigned blocks, unsigned threads_per_block){
+unsigned scanByteNaiveLaunch(DeviceBuffer<uint8_t> &gpu_in, DeviceBuffer<uint32_t> &gpu_out, std::size_t sz){
   Renderer &r = Renderer::instance();
-  std::size_t sz = gpu_in.size();
   if(sz == 0) return 0;
+  constexpr unsigned threads_per_block = 256;
+  const std::size_t blocks = sz / threads_per_block + (sz % threads_per_block != 0);
 
   DeviceBuffer<uint32_t> b1(sz);
   DeviceBuffer<uint32_t> b2(sz);

@@ -9,7 +9,7 @@ uniform mat4 uVP;
 
 precision mediump float;
 
-out uvec4 vInstanceColor; // interpolates based on pixel being processed
+flat out uvec4 vColor; // interpolates based on pixel being processed
 flat out uint vFacemask; // does not interpolate
 
 void main () {
@@ -17,6 +17,6 @@ void main () {
   
   gl_Position = uVP * vec4(worldPosition, 1.0);
   
-  vInstanceColor = aInstanceColor;
+  vColor = aInstanceColor;
   vFacemask = aInstanceFacemask;
 }

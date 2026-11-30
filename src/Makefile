@@ -6,13 +6,13 @@ PYTHON   ?= python3
 ALPHA_LUT := build/lut_alpha.bin
 # subfolders whose sources are compiled in; includes are relative to src/
 # (e.g. #include "render/camera.h")
-RENDERER ?= render
-ifeq ($(RENDERER),render)
+RENDERER ?= GL
+ifeq ($(RENDERER),CUDA)
 RENDER_MODULE := render
 else ifeq ($(RENDERER),GL)
 RENDER_MODULE := renderGL
 else
-$(error RENDERER must be 'render' or 'GL', got '$(RENDERER)')
+$(error RENDERER must be 'CUDA' or 'GL', got '$(RENDERER)')
 endif
 MODULES  := $(RENDER_MODULE) state extra mouse tick
 MODULES  := $(foreach m,$(MODULES),$(if $(wildcard $(m)),$(m)))
@@ -51,8 +51,8 @@ CXXFLAGS := --std=c++20 -O3 -Wall -Wextra $(DEFINES) -I$(GLM_DIR) -I.
 LDLIBS   := -lX11 -lXi
 ifeq ($(RENDERER),GL)
 # pkg-config supplies nonstandard include/library paths when available.
-GL_CFLAGS ?= $(shell pkg-config --cflags gl glew 2>/dev/null)
-GL_LIBS ?= $(or $(shell pkg-config --libs gl glew 2>/dev/null),-lGLEW -lGL)
+GL_CFLAGS ?= $(shell pkg-config --cflags gl glew egl 2>/dev/null)
+GL_LIBS ?= $(or $(shell pkg-config --libs gl glew egl 2>/dev/null),-lGLEW -lGL -lEGL)
 CXXFLAGS += $(GL_CFLAGS)
 LDLIBS += $(filter-out -lX11,$(GL_LIBS))
 endif
@@ -325,7 +325,7 @@ help:
 	@echo "  RUNNER=$(RUNNER)  valgrind | compute-sanitizer | ncu | nsys | gdb | address | thread"
 	@echo "  DEBUG=$(DEBUG)            available levels: $(DEBUG_LEVELS)"
 	@echo "  MOUSE_MODE=$(MOUSE_MODE)        0: X11, 1: WSL, 2: Xpra"
-	@echo "  RENDERER=$(RENDERER)       render | GL (selects render/ or renderGL/)"
+	@echo "  RENDERER=$(RENDERER)       CUDA | GL (selects render/ or renderGL/)"
 	@echo "  GL_CFLAGS=$(GL_CFLAGS) GL_LIBS=$(GL_LIBS) (override OpenGL flags for RENDERER=GL)"
 	@echo "  SANITIZER=$(SANITIZER)  address | thread"
 	@echo "  VALGRIND_FLAGS=$(VALGRIND_FLAGS)"

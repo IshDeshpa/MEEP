@@ -25,9 +25,5 @@ constexpr double PLAYER_SPEED = 0.25;
 #error "MEEP_MOUSE_MODE must be 0 (X11), 1 (WSL), or 2 (Xpra)"
 #endif
 
-#if MEEP_MOUSE_MODE != 0
 constexpr double MOUSE_SENSITIVITY = 0.002;
-#else
-constexpr double MOUSE_SENSITIVITY = 0.00001;
-#endif
 
