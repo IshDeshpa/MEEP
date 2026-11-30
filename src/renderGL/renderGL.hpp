@@ -1,0 +1,105 @@
+#pragma once
+
+#include "config.hpp"
+#include "extra/device_resources.hpp"
+#include "state/state.hpp"
+#include "state/visual.hpp"
+#include <glm/ext/matrix_float4x4.hpp>
+#include <glm/ext/vector_float3.hpp>
+#include <memory>
+#include <mutex>
+#include <stop_token>
+#include <string>
+#include <vector>
+#include <utility>
+
+class GameWindow;
+class RendererGL;
+class TickSource;
+
+struct RenderMeshGL{
+  RenderMeshGL(std::vector<float> verts, std::vector<unsigned> indices);
+  ~RenderMeshGL();
+  GLuint vao = 0;
+  GLuint vbo = 0;
+  GLuint ebo = 0;
+};
+
+// Call on the thread that owns the current OpenGL context.
+void renderTick(std::stop_token stop_token, GameWindow &window,
+                RendererGL &renderer, WorldState &world,
+                std::mutex &world_mutex, TickSource &render_tick);
+
+struct CellInstance {
+  // integer coords
+  Coord coord;
+  // color
+  Color color;
+  // which faces to display for this instance in particular
+  // bitmask; ordered by Direction enum starting with LSB
+  uint8_t facemask;
+
+  // any other data that may need to be associated with a SPECIFIC instance of a cell for rendering
+};
+
+template<typename T>
+using DeviceBufferPtr = std::unique_ptr<DeviceBuffer<T>>;
+
+template<typename T>
+DeviceBufferPtr<T> makeDeviceBuffer(std::size_t count){
+  return std::make_unique<DeviceBuffer<T>>(count);
+}
+
+template<typename T>
+using DeviceVectorPtr = std::unique_ptr<DeviceVector<T>>;
+
+template<typename T>
+DeviceVectorPtr<T> makeDeviceVector(std::size_t cap, cudaStream_t stream){
+  return std::make_unique<DeviceVector<T>>(cap, stream);
+}
+
+struct LightSource {
+  float ambient;
+  float intensity;
+  glm::vec3 loc;
+};
+
+class RendererGL{
+public:
+  void render(WorldState &w, std::mutex &world_mutex);
+  bool isGLContextCurrent() const;
+  DeviceBufferPtr<CellInstance> buildVisibleCells(WorldState &ws);
+  static RendererGL &instance();
+  static void shutdown();
+  // Call with a current OpenGL context. The caller owns the returned object.
+  static GLuint compileShader(GLenum type, const std::string &source);
+  static GLuint createProgram(const std::string &vertex_source,
+                              const std::string &fragment_source);
+
+  RendererGL(const RendererGL &) = delete;
+  RendererGL &operator=(const RendererGL &) = delete;
+  ~RendererGL();
+
+  cudaStream_t render_stream = nullptr;
+  RenderMeshGL cube;
+
+private:
+  RendererGL();
+  static std::unique_ptr<RendererGL> &threadInstance();
+  // Exclusive scan of nonzero bytes; returns their count.
+  unsigned scanByteNaiveLaunch(DeviceBuffer<uint8_t> &input, DeviceBuffer<uint32_t> &output,
+                               std::size_t sz);
+  DeviceBufferPtr<CellInstance> splitTransparentCells(DeviceBufferPtr<CellInstance> visible_instances);
+  void sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_instances, glm::mat4 view);
+
+  GLuint program = 0;
+  DeviceVectorPtr<CellInstance> opaque_instances;
+  DeviceVectorPtr<CellInstance> transparent_instances_sorted;
+
+  LightSource ls{
+    LIGHT_SOURCE_AMBIENT,
+    LIGHT_SOURCE_INTENSITY,
+    LIGHT_SOURCE_POS
+  };
+};
+

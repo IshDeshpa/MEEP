@@ -1,0 +1,97 @@
+#include "extra/check.hpp"
+#include "renderGL/renderGL.hpp"
+#include "renderGL/cube.hpp"
+#include "state/state.hpp"
+#include "extra/device_resources.hpp"
+#include "state/visual.hpp"
+#include <cuda_runtime_api.h>
+#include <cstdint>
+#include <cstdio>
+
+__global__ void getFaceMasks(DeviceWorldView dwv, uint8_t *face_masks);
+__global__ void fillInstances(
+    DeviceWorldView dwv, 
+    const uint8_t *face_masks, 
+    const uint32_t *offsets, 
+    CellInstance *visible_instances, 
+    std::size_t world_sz
+);
+
+DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
+  // 1)
+  // - Generate face masks
+  // - Record in byte array
+  // 2)
+  // - Prefix sum; figure out new indices
+  // 3)
+  // - If cell is visible, store in new index in new array
+  DeviceWorldView snapshot = ws.device_view;
+  std::size_t world_size = snapshot.size();
+  if(world_size == 0) {
+    return nullptr;
+  }
+  
+  const unsigned threads_per_block = 256;
+  const unsigned blocks = (world_size + threads_per_block - 1) / threads_per_block;
+
+  // (1)
+  DeviceBuffer<uint8_t> face_masks(world_size);
+  getFaceMasks<<<blocks, threads_per_block, 0, this->render_stream>>>(snapshot, face_masks.data());
+  KERNEL_CHECK_STREAM(this->render_stream);
+
+  // (2)
+  DeviceBuffer<uint32_t> offsets(world_size);
+  unsigned visible_ct = scanByteNaiveLaunch(face_masks, offsets, world_size);
+  KERNEL_CHECK_STREAM(this->render_stream);
+
+  if(visible_ct == 0){
+    return nullptr;
+  }
+
+  // (3)
+  auto visible_instances = std::make_unique<DeviceBuffer<CellInstance>>(visible_ct);
+  fillInstances<<<blocks, threads_per_block, 0, this->render_stream>>>(
+    snapshot,
+    face_masks.data(),
+    offsets.data(),
+    visible_instances->data(),
+    world_size
+  );
+  KERNEL_CHECK_STREAM(this->render_stream);
+
+  return visible_instances;
+}
+
+__global__ void getFaceMasks(DeviceWorldView dwv, uint8_t *face_masks){
+  std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
+  if(ind >= dwv.size()) return;
+
+  Coord coords = dwv.coord(ind);
+  Cell cell = dwv.readCell(coords);
+
+  face_masks[ind] = getFaceMask(dwv, coords, cell);
+}
+
+__global__ void fillInstances(
+    DeviceWorldView dwv, 
+    const uint8_t *face_masks, 
+    const uint32_t *offsets, 
+    CellInstance *visible_instances, 
+    std::size_t world_sz
+){
+  std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
+  if(ind >= world_sz) return;
+   
+  if(face_masks[ind] == 0) return; // completely obscured, non-exposed
+
+  Coord c = dwv.coord(ind);
+  Cell cell = dwv.readCell(c);
+  Color color = ELEMENT_COLOR_LUT[cell.elem];
+
+  visible_instances[offsets[ind]] = {
+    c,
+    color,
+    face_masks[ind]
+  };
+}
+

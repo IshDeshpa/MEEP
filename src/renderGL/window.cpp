@@ -1,0 +1,537 @@
+#include "renderGL/window.hpp"
+#include "config.hpp"
+#include <GL/glew.h>
+#include <GL/glx.h>
+#include <GL/glxext.h>
+#include <EGL/eglext.h>
+#include <cuda_runtime_api.h>
+#include <cuda_gl_interop.h>
+#include <cstdlib>
+#include <cstdio>
+#include <vector>
+#include <X11/X.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/XKBlib.h>
+#include <stdexcept>
+#include <string>
+
+#include "imgui.h"
+#include "imgui_impl_opengl3.h"
+
+GameWindow &GameWindow::instance(){
+   static GameWindow window;
+   return window;
+}
+
+GameWindow::GameWindow(){
+   if (XInitThreads() == 0) {
+      throw std::runtime_error("Unable to initialize Xlib threads!");
+   }
+
+   this->disp = XOpenDisplay(nullptr);
+   if (!this->disp) {
+      throw std::runtime_error("Cannot open X Display!");
+   }
+
+   this->screen = DefaultScreen(this->disp);
+   for (unsigned int key : VALID_KEYSYMS) {
+      const KeyCode code = XKeysymToKeycode(this->disp, key);
+      if (code != 0) valid_keys.set(code);
+   }
+   Bool repeat_supported = False;
+   XkbSetDetectableAutoRepeat(this->disp, True, &repeat_supported);
+   detectable_repeat = repeat_supported;
+
+   window = XCreateSimpleWindow(disp, RootWindow(disp, screen), 0, 0,
+                                SCREEN_WIDTH, SCREEN_HEIGHT, 0,
+                                BlackPixel(disp, screen), BlackPixel(disp, screen));
+   if (!window) {
+      XCloseDisplay(disp);
+      throw std::runtime_error("Unable to create X window");
+   }
+   XSelectInput(disp, window, StructureNotifyMask | PointerMotionMask |
+                ButtonPressMask | ButtonReleaseMask | KeyPressMask | KeyReleaseMask | FocusChangeMask);
+   gc = XCreateGC(disp, window, 0, nullptr);
+   image = XCreateImage(disp, DefaultVisual(disp, screen), DefaultDepth(disp, screen),
+                        ZPixmap, 0, nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 32, 0);
+   if (!gc || !image || !(image->data = static_cast<char *>(std::calloc(image->bytes_per_line, image->height)))) {
+      if (image) XDestroyImage(image);
+      if (gc) XFreeGC(disp, gc);
+      XDestroyWindow(disp, window);
+      XCloseDisplay(disp);
+      throw std::runtime_error("Unable to create X11 presentation image");
+   }
+   try {
+      mouse.initialize(disp, screen);
+   } catch (...) {
+      XDestroyImage(image);
+      XFreeGC(disp, gc);
+      XDestroyWindow(disp, window);
+      XCloseDisplay(disp);
+      throw;
+   }
+
+   this->wm_delete = XInternAtom(this->disp, "WM_DELETE_WINDOW", False);
+   XSetWMProtocols(this->disp, this->window, &this->wm_delete, 1);
+   XClassHint hint{
+      .res_name = const_cast<char *>("powder-game-3d"),
+      .res_class = const_cast<char *>("PowderGame3D")
+   };
+   XSetClassHint(this->disp, this->window, &hint);
+   XStoreName(this->disp, this->window, "Powder Game 3D");
+   XMapWindow(this->disp, this->window);
+   XFlush(this->disp);
+
+   XEvent event;
+   do {
+      XNextEvent(this->disp, &event);
+   } while (event.type != MapNotify || event.xmap.window != this->window);
+}
+
+GameWindow::~GameWindow(){
+  releaseInput();
+  if (image) XDestroyImage(image);
+  if (gc) XFreeGC(disp, gc);
+  XDestroyWindow(disp, window);
+  XCloseDisplay(disp);
+}
+
+void GameWindow::initGL(){
+  if (gl_context != EGL_NO_CONTEXT || glx_context) throw std::runtime_error("GL context is already initialized");
+
+  int cuda_device = 0;
+  if (cudaGetDevice(&cuda_device) != cudaSuccess)
+    throw std::runtime_error("Unable to query the current CUDA device");
+#if !defined(MEEP_FORCE_GLX) || !MEEP_FORCE_GLX
+  auto query_devices = reinterpret_cast<PFNEGLQUERYDEVICESEXTPROC>(eglGetProcAddress("eglQueryDevicesEXT"));
+  auto query_device = reinterpret_cast<PFNEGLQUERYDEVICEATTRIBEXTPROC>(eglGetProcAddress("eglQueryDeviceAttribEXT"));
+  auto platform_display = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
+  EGLint count = 0;
+  if (query_devices && query_device && platform_display &&
+      query_devices(0, nullptr, &count) && count > 0) {
+    std::vector<EGLDeviceEXT> devices(count);
+    if (query_devices(count, devices.data(), &count)) {
+      for (EGLint i = 0; i < count; ++i) {
+        EGLAttrib ordinal = -1;
+        if (query_device(devices[i], EGL_CUDA_DEVICE_NV, &ordinal) && ordinal == cuda_device) {
+          EGLDisplay candidate = platform_display(EGL_PLATFORM_DEVICE_EXT, devices[i], nullptr);
+          if (candidate != EGL_NO_DISPLAY && eglInitialize(candidate, nullptr, nullptr)) {
+            egl_display = candidate;
+            break;
+          }
+        }
+      }
+    }
+  }
+#endif
+
+  if (egl_display == EGL_NO_DISPLAY || MEEP_FORCE_GLX){
+    // set up with regular glx context
+    printf("No EGL found; falling back to GLX\n");
+
+    const int fb_attributes[] = {
+    GLX_X_RENDERABLE,   True,
+    GLX_DRAWABLE_TYPE,  GLX_PBUFFER_BIT,
+    GLX_RENDER_TYPE,    GLX_RGBA_BIT,
+    GLX_RED_SIZE,       8,
+    GLX_GREEN_SIZE,     8,
+    GLX_BLUE_SIZE,      8,
+    None
+    };
+
+    int count = 0;
+    GLXFBConfig* configs = glXChooseFBConfig(
+        this->disp, this->screen, fb_attributes, &count
+    );
+
+    if(count == 0 || configs == nullptr){
+      throw std::runtime_error("No GLX valid config found");
+    }
+
+    auto create_context = reinterpret_cast<PFNGLXCREATECONTEXTATTRIBSARBPROC>(
+        glXGetProcAddressARB(reinterpret_cast<const GLubyte *>("glXCreateContextAttribsARB")));
+    const char *extensions = glXQueryExtensionsString(disp, screen);
+    const std::string extension_list = extensions ? std::string(" ") + extensions + " " : "";
+    if (!create_context || extension_list.find(" GLX_ARB_create_context ") == std::string::npos ||
+        extension_list.find(" GLX_ARB_create_context_profile ") == std::string::npos) {
+      XFree(configs);
+      throw std::runtime_error("GLX context creation or core profile extension unavailable");
+    }
+    const int context_attribs[] = {
+      GLX_CONTEXT_MAJOR_VERSION_ARB, 3,
+      GLX_CONTEXT_MINOR_VERSION_ARB, 3,
+      GLX_CONTEXT_PROFILE_MASK_ARB, GLX_CONTEXT_CORE_PROFILE_BIT_ARB,
+      None
+    };
+
+    const int pbuffer_attribs[] = { GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None };
+
+    glx_pbuffer = glXCreatePbuffer(disp, configs[0], pbuffer_attribs);
+    if (glx_pbuffer)
+      glx_context = create_context(disp, configs[0], nullptr, True, context_attribs);
+
+    XFree(configs);
+
+    if (!glx_pbuffer || !glx_context || !glXMakeContextCurrent(disp, glx_pbuffer, glx_pbuffer, glx_context)) {
+      destroyGLContext();
+      throw std::runtime_error("Unable to create or activate GLX OpenGL 3.3 context");
+    }
+  } else {
+    try {
+    if (!eglBindAPI(EGL_OPENGL_API)) throw std::runtime_error("Unable to bind EGL OpenGL API");
+    const EGLint config_attributes[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
+      EGL_OPENGL_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
+    EGLConfig config = nullptr;
+    EGLint configs = 0;
+    if (!eglChooseConfig(egl_display, config_attributes, &config, 1, &configs) || configs == 0)
+      throw std::runtime_error("No suitable EGL OpenGL configuration");
+    const EGLint surface_attributes[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    egl_surface = eglCreatePbufferSurface(egl_display, config, surface_attributes);
+    if (egl_surface == EGL_NO_SURFACE) throw std::runtime_error("Unable to create EGL pbuffer");
+    const EGLint context_attributes[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
+      EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
+    gl_context = eglCreateContext(egl_display, config, EGL_NO_CONTEXT, context_attributes);
+    if (gl_context == EGL_NO_CONTEXT || !eglMakeCurrent(egl_display, egl_surface, egl_surface, gl_context))
+      throw std::runtime_error("Unable to create or activate EGL OpenGL 3.3 context");
+    } catch (...) {
+      destroyGLContext();
+      throw;
+    }
+  }
+
+  try {
+    unsigned int gl_device_count = 0;
+    int gl_devices[32];
+    const cudaError_t device_status = cudaGLGetDevices(&gl_device_count, gl_devices, 32, cudaGLDeviceListAll);
+    if (device_status != cudaSuccess) cudaGetLastError();
+    bool cuda_matches = false;
+    if (device_status == cudaSuccess) {
+      for (unsigned int i = 0; i < gl_device_count && i < 32; ++i)
+        if (gl_devices[i] == cuda_device) cuda_matches = true;
+    }
+    glewExperimental = GL_TRUE;
+    const GLenum status = glewInit();
+    // Standard Linux GLEW also initializes GLX, which has no current context here.
+    if (status != GLEW_OK && status != GLEW_ERROR_NO_GLX_DISPLAY)
+      throw std::runtime_error(std::string("GLEW initialization failed: ") +
+                               reinterpret_cast<const char *>(glewGetErrorString(status)));
+    if (!GLEW_VERSION_3_3) throw std::runtime_error("OpenGL 3.3 is unavailable");
+    glGetError(); // GLEW may leave an error in core contexts.
+#ifdef MEEP_FORCE_HOST_COPY
+    cuda_matches = false;
+#endif
+    if (cuda_matches) {
+      GLuint probe = 0;
+      cudaGraphicsResource *resource = nullptr;
+      glGenBuffers(1, &probe);
+      glBindBuffer(GL_ARRAY_BUFFER, probe);
+      glBufferData(GL_ARRAY_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
+      const cudaError_t probe_status = cudaGraphicsGLRegisterBuffer(&resource, probe, cudaGraphicsRegisterFlagsNone);
+      if (probe_status == cudaSuccess) {
+        if (cudaGraphicsUnregisterResource(resource) != cudaSuccess) {
+          glDeleteBuffers(1, &probe);
+          throw std::runtime_error("Unable to unregister CUDA-OpenGL probe buffer");
+        }
+      } else {
+        cuda_matches = false;
+        cudaGetLastError();
+      }
+      glDeleteBuffers(1, &probe);
+    }
+    cuda_gl_interop = cuda_matches;
+    std::fprintf(stderr, "OpenGL buffer transfer: %s\n", cuda_gl_interop ? "CUDA interop" : "host copy");
+
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glGenTextures(1, &color_buffer);
+    glBindTexture(GL_TEXTURE_2D, color_buffer);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SCREEN_WIDTH, SCREEN_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color_buffer, 0);
+    glGenRenderbuffers(1, &depth_buffer);
+    glBindRenderbuffer(GL_RENDERBUFFER, depth_buffer);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, SCREEN_WIDTH, SCREEN_HEIGHT);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_buffer);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+      throw std::runtime_error("Offscreen OpenGL framebuffer is incomplete");
+    pixels.resize(static_cast<std::size_t>(SCREEN_WIDTH) * SCREEN_HEIGHT * 4);
+    glViewport(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_CULL_FACE);
+    glFrontFace(GL_CW);
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    if (!ImGui_ImplOpenGL3_Init("#version 330 core")) {
+      ImGui::DestroyContext();
+      throw std::runtime_error("Unable to initialize ImGui OpenGL backend");
+    }
+    ui_last_frame = std::chrono::steady_clock::now();
+    gl_thread = std::this_thread::get_id();
+  } catch (...) {
+    if (isGLContextCurrent()) {
+      if (depth_buffer) glDeleteRenderbuffers(1, &depth_buffer);
+      if (color_buffer) glDeleteTextures(1, &color_buffer);
+      if (framebuffer) glDeleteFramebuffers(1, &framebuffer);
+    }
+    destroyGLContext();
+    framebuffer = color_buffer = depth_buffer = 0;
+    throw;
+  }
+}
+
+bool GameWindow::isGLContextCurrent() const {
+  return (gl_context != EGL_NO_CONTEXT && eglGetCurrentContext() == gl_context) ||
+         (glx_context && glXGetCurrentContext() == glx_context);
+}
+
+void GameWindow::bindFramebuffer(){
+  if (!isGLContextCurrent()) throw std::runtime_error("OpenGL context is not current on this thread");
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  glViewport(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+}
+
+void GameWindow::present(){
+  if (!isGLContextCurrent()) throw std::runtime_error("OpenGL context is not current on this thread");
+  ImGuiIO &io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(SCREEN_WIDTH, SCREEN_HEIGHT);
+  const auto now = std::chrono::steady_clock::now();
+  io.DeltaTime = std::chrono::duration<float>(now - ui_last_frame).count();
+  if (io.DeltaTime <= 0.0f) io.DeltaTime = 1.0f / 60.0f;
+  ui_last_frame = now;
+  {
+    std::lock_guard lock(ui_mutex);
+    for (const auto &event : ui_events) {
+      if (event.type == MotionNotify) io.AddMousePosEvent(event.x, event.y);
+      else if (event.type == FocusOut) io.AddFocusEvent(false);
+      else if (event.type == FocusIn) io.AddFocusEvent(true);
+      else {
+        io.AddMousePosEvent(event.x, event.y);
+        io.AddMouseButtonEvent(event.button, event.down);
+      }
+    }
+    ui_events.clear();
+  }
+
+  ImGui_ImplOpenGL3_NewFrame();
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(300, 100), ImGuiCond_FirstUseEver);
+  ImGui::Begin("Settings");
+
+  const ImVec2 ui_pos = ImGui::GetWindowPos();
+  const ImVec2 ui_size = ImGui::GetWindowSize();
+  ui_left.store(ui_pos.x); ui_top.store(ui_pos.y);
+  ui_right.store(ui_pos.x + ui_size.x); ui_bottom.store(ui_pos.y + ui_size.y);
+
+  {
+    std::lock_guard lock(sliders_mutex);
+    for (auto &slider : sliders) slider();
+  }
+
+  ImGui::End();
+  ImGui::Render();
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+  glReadBuffer(GL_COLOR_ATTACHMENT0);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+  // XImage uses the display visual's channel masks; OpenGL starts at the bottom row.
+  auto channel = [](unsigned char value, unsigned long mask) -> unsigned long {
+    if (!mask) return 0;
+    unsigned shift = 0;
+    while ((mask & 1UL) == 0) { mask >>= 1; ++shift; }
+    return ((static_cast<unsigned long>(value) * mask + 127) / 255) << shift;
+  };
+  Visual *visual = DefaultVisual(disp, screen);
+  for (int y = 0; y < SCREEN_HEIGHT; ++y) {
+    for (int x = 0; x < SCREEN_WIDTH; ++x) {
+      const auto i = (static_cast<std::size_t>(SCREEN_HEIGHT - 1 - y) * SCREEN_WIDTH + x) * 4;
+      XPutPixel(image, x, y, channel(pixels[i], visual->red_mask) |
+                channel(pixels[i + 1], visual->green_mask) | channel(pixels[i + 2], visual->blue_mask));
+    }
+  }
+  XPutImage(disp, window, gc, image, 0, 0, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+  XFlush(disp);
+}
+
+void GameWindow::addSlider(std::function<void()> slider){
+  std::lock_guard lock(sliders_mutex);
+  sliders.push_back(std::move(slider));
+}
+
+void GameWindow::shutdownGL(){
+  if (gl_context == EGL_NO_CONTEXT && !glx_context) return;
+  if (gl_thread != std::this_thread::get_id() || !isGLContextCurrent())
+    throw std::runtime_error("OpenGL context must be current on its owning thread");
+  ImGui_ImplOpenGL3_Shutdown();
+  ImGui::DestroyContext();
+  glDeleteRenderbuffers(1, &depth_buffer);
+  glDeleteTextures(1, &color_buffer);
+  glDeleteFramebuffers(1, &framebuffer);
+  framebuffer = color_buffer = depth_buffer = 0;
+  destroyGLContext();
+  gl_thread = {};
+}
+
+void GameWindow::destroyGLContext(){
+  if (glx_context) {
+    if (glXGetCurrentContext() == glx_context) glXMakeContextCurrent(disp, None, None, nullptr);
+    glXDestroyContext(disp, glx_context);
+    glx_context = nullptr;
+  }
+  if (glx_pbuffer) { glXDestroyPbuffer(disp, glx_pbuffer); glx_pbuffer = 0; }
+  if (egl_display != EGL_NO_DISPLAY) {
+    if (gl_context != EGL_NO_CONTEXT && eglGetCurrentContext() == gl_context)
+      eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (gl_context != EGL_NO_CONTEXT) eglDestroyContext(egl_display, gl_context);
+    if (egl_surface != EGL_NO_SURFACE) eglDestroySurface(egl_display, egl_surface);
+    eglTerminate(egl_display);
+    gl_context = EGL_NO_CONTEXT; egl_surface = EGL_NO_SURFACE; egl_display = EGL_NO_DISPLAY;
+  }
+}
+
+bool GameWindow::isPressed(char c, const std::bitset<256>& state, bool shift){
+  KeySym symbol = c == ' ' ? XK_space : XStringToKeysym(std::string(1, c).c_str());
+  KeySym lower = NoSymbol, upper = NoSymbol;
+  XConvertCase(symbol, &lower, &upper);
+  if (lower == NoSymbol) return false;
+  Display *display = instance().disp;
+  const KeyCode key = XKeysymToKeycode(display, lower);
+  const KeyCode left = XKeysymToKeycode(display, XK_Shift_L);
+  const KeyCode right = XKeysymToKeycode(display, XK_Shift_R);
+  return key != 0 && state.test(key) &&
+         (!shift || (left != 0 && state.test(left)) ||
+                    (right != 0 && state.test(right)));
+}
+
+bool GameWindow::grabInput(){
+  if(XGrabPointer(disp, window, True, PointerMotionMask | ButtonPressMask,
+                  GrabModeAsync, GrabModeAsync, window, None, CurrentTime) != GrabSuccess){
+    return false;
+  }
+
+  if(XGrabKeyboard(disp, window, True, GrabModeAsync, GrabModeAsync, CurrentTime) != GrabSuccess){
+    XUngrabPointer(disp, CurrentTime);
+    XFlush(disp);
+    return false;
+  }
+
+  mouse.onGrab();
+  return true;
+}
+
+void GameWindow::releaseInput(){
+  mouse.onRelease();
+  {
+    std::lock_guard lock(pressed_keys_mutex);
+    held_keys.reset();
+  }
+  XUngrabPointer(disp, CurrentTime);
+  XUngrabKeyboard(disp, CurrentTime);
+  XFlush(disp);
+}
+
+std::bitset<256> GameWindow::pressedKeys(){
+  std::lock_guard lock(pressed_keys_mutex);
+  return held_keys;
+}
+
+MouseInput::Movement GameWindow::consumeMouseMove(){
+  return mouse.consumeMouseMove();
+}
+
+std::pair<bool, bool> GameWindow::consumeMouseClicks(){
+  return mouse.consumeMouseClicks();
+}
+
+void GameWindow::join(){
+  XEvent e;
+  while(true){
+    XNextEvent(this->disp, &e); // blocking call
+
+    if(e.type == DestroyNotify){
+      return;
+    }
+
+    if(e.type == ClientMessage && static_cast<Atom>(e.xclient.data.l[0]) == this->wm_delete){
+      return;
+    }
+
+    if (e.type == FocusOut && e.xfocus.mode != NotifyGrab && e.xfocus.mode != NotifyUngrab) {
+      focused = false;
+      ui_dragging = false;
+      releaseInput();
+    }
+
+    if (e.type == ButtonPress && e.xbutton.button == Button1 &&
+        e.xbutton.x >= ui_left.load() && e.xbutton.x < ui_right.load() &&
+        e.xbutton.y >= ui_top.load() && e.xbutton.y < ui_bottom.load()) {
+      if (focused) {
+        focused = false;
+        mouse.resetAbsolutePosition();
+        releaseInput();
+      }
+      ui_dragging = true;
+    }
+
+    if ((e.type == MotionNotify || e.type == ButtonPress || e.type == ButtonRelease) && !focused) {
+      std::lock_guard lock(ui_mutex);
+      if (e.type == MotionNotify)
+        ui_events.push_back({MotionNotify, static_cast<float>(e.xmotion.x), static_cast<float>(e.xmotion.y), 0, false});
+      else if (ui_dragging && e.xbutton.button == Button1)
+        ui_events.push_back({e.type, static_cast<float>(e.xbutton.x), static_cast<float>(e.xbutton.y), e.xbutton.button == Button1 ? 0 : 1, e.type == ButtonPress});
+    }
+    if ((e.type == FocusIn || e.type == FocusOut) && e.xfocus.mode != NotifyGrab && e.xfocus.mode != NotifyUngrab) {
+      std::lock_guard lock(ui_mutex);
+      ui_events.push_back({e.type, 0, 0, 0, false});
+    }
+
+    if (ui_dragging && (e.type == ButtonPress || e.type == ButtonRelease || e.type == MotionNotify)) {
+      if (e.type == ButtonRelease && e.xbutton.button == Button1) ui_dragging = false;
+      continue;
+    }
+
+    mouse.handleEvent(e, focused);
+
+    if (e.type == ButtonPress) {
+      if (e.xbutton.button == Button1) {
+        if(!this->focused){
+          // if we're not focused and we detect a click event in the window, refocus and intercept the click event
+          this->focused = grabInput();
+        }
+
+        mouse.recordClick(Button1);
+      } else if (e.xbutton.button == Button3) {
+        mouse.recordClick(Button3);
+      }
+    }
+
+    if (e.type == KeyRelease) {
+      if (!detectable_repeat && XEventsQueued(disp, QueuedAfterReading) > 0) {
+        XEvent next;
+        XPeekEvent(disp, &next);
+        if (next.type == KeyPress && next.xkey.keycode == e.xkey.keycode &&
+            next.xkey.time == e.xkey.time) continue;
+      }
+      std::lock_guard lock(pressed_keys_mutex);
+      held_keys.reset(e.xkey.keycode);
+    }
+
+    if (e.type == KeyPress ) {
+      if (focused && valid_keys.test(e.xkey.keycode)) {
+        std::lock_guard lock(pressed_keys_mutex);
+        held_keys.set(e.xkey.keycode);
+      }
+
+      if(XLookupKeysym(&e.xkey, 0) == XK_Escape){
+        this->focused = false;
+        mouse.resetAbsolutePosition();
+        releaseInput();
+      }
+    }
+  }
+}

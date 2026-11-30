@@ -1,14 +1,22 @@
 #include "config.hpp"
-#include "render/render.hpp"
 #include "state/state.hpp"
 #include "state/lut.hpp"
 #include "tick/tick.hpp"
-#include "window/window.hpp"
+#ifdef MEEP_ENABLE_GL_INTEROP
+#include "renderGL/renderGL.hpp"
+#include "renderGL/window.hpp"
+#include "renderGL/camera.hpp"
+using Camera = CameraGL;
+#else
+#include "render/render.hpp"
+#include "render/window.hpp"
+#endif
 
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <exception>
+#include <future>
 #include <glm/geometric.hpp>
 #include <iostream>
 #include <memory>
@@ -20,6 +28,9 @@
 TickSource world_tick{WORLD_TICK_RATE, "world"};
 TickSource render_tick{RENDER_TICK_RATE, "render"};
 TickSource input_tick{INPUT_TICK_RATE, "input"};
+#ifdef MEEP_ENABLE_GL_INTEROP
+std::atomic<int> world_tick_speed{static_cast<int>(std::clamp(WORLD_TICK_RATE, 0.0f, 100.0f))};
+#endif
 
 std::unique_ptr<WorldState> world;
 std::unique_ptr<LUT> lut;
@@ -72,10 +83,16 @@ void inputTick(std::stop_token stop_token, GameWindow& window, Camera& camera,
 
 void worldTick(std::stop_token stop_token) {
   while (!stop_token.stop_requested()) {
-    if (WORLD_TICK_RATE <= 0.0F) {
+#ifdef MEEP_ENABLE_GL_INTEROP
+    const TickRate rate = static_cast<TickRate>(world_tick_speed.load());
+#else
+    const TickRate rate = WORLD_TICK_RATE;
+#endif
+    if (rate <= 0.0F) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
       continue;
     }
+    world_tick.setRate(rate);
     time_point start = Clock::now();
 
     {
@@ -89,52 +106,10 @@ void worldTick(std::stop_token stop_token) {
   }
 }
 
-void renderTick(std::stop_token stop_token, GameWindow& window,
-                Renderer&, Camera& camera) {
-    // const glm::dvec3 pos(-5.0, 3.0, 3.0);
-    // const glm::dvec3 target(1.0, 0.0, 0.0);
-    // camera.setPose(pos, glm::normalize(target - pos));
-    //
-    while (!stop_token.stop_requested()) {
-      if (RENDER_TICK_RATE <= 0.0F) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        continue;
-      }
-
-      time_point start = Clock::now();
-
-      bool has_entities;
-      {
-        std::lock_guard lock(world_mutex);
-        // This call waits for all world reads on render_stream before returning.
-        has_entities = stateToWorldLaunch(*world);
-      }
-
-      if (has_entities) {
-        worldToClipLaunch();
-        clipVertsLaunch();
-        clipToNDCLaunch();
-        ndcToScreenLaunch();
-        rasterizeLaunch();
-      } else {
-        std::fill(camera.framebuffer.begin(), camera.framebuffer.end(), Color{50, 50, 50, 255});
-      }
-
-      // update window
-      window.updateScreen(camera);
-
-#ifdef MEEP_DEBUG
-      // camera.writePPM("render_debug.ppm");
-#endif
-
-      render_tick.incAndWait(start);
-    }
-}
-
 int main(int argc, char* argv[]){
   size_t n = 100, m = 100, k = 100;
   const char* world_path = nullptr;
-  const char* lut_path = ALPHA_LUT_PATH;
+  const char* lut_path = DEFAULT_LUT_PATH;
   double mouse_sensitivity = MOUSE_SENSITIVITY;
   bool dimensions_given = false;
 
@@ -145,7 +120,7 @@ int main(int argc, char* argv[]){
                 << " [--lut FILE] [--mouse-sensitivity VALUE] ([-n N] [-m M] [-k K] | --world FILE)\n"
                 << "Default world: blank AIR interior, 100x100x100.\n"
                 << "Dimensions apply to constructed worlds; --world uses the file dimensions.\n"
-                << "Default LUT: " << ALPHA_LUT_PATH << '\n'
+                << "Default LUT: " << DEFAULT_LUT_PATH << '\n'
 #if MEEP_MOUSE_MODE == 1
                 << "Mouse input: WSL workaround (MEEP_MOUSE_MODE=1).\n"
 #elif MEEP_MOUSE_MODE == 2
@@ -236,7 +211,12 @@ int main(int argc, char* argv[]){
               << ", plus BLOCK shell)" << std::endl;
 
     GameWindow& window = GameWindow::instance();
+#ifdef MEEP_ENABLE_GL_INTEROP
+    window.initSlider(world_tick_speed, 0, 100, "Ticks per second");
+#endif
+#ifndef MEEP_ENABLE_GL_INTEROP
     Renderer& renderer = Renderer::instance();
+#endif
     Camera& camera = Camera::instance();
 
     // start world running function
@@ -249,15 +229,45 @@ int main(int argc, char* argv[]){
     //    which 2 of 4 faces are computed depends on tick_counter & b'0001 (x faces then z faces then repeat)
 
     std::jthread t1{worldTick};
+#ifdef MEEP_ENABLE_GL_INTEROP
+    std::promise<void> render_ready;
+    auto render_startup = render_ready.get_future();
     std::jthread t2{[&](std::stop_token stop_token) {
-      renderTick(stop_token, window, renderer, camera);
+      bool context_initialized = false;
+      bool ready = false;
+      try {
+        window.initGL();
+        context_initialized = true;
+        RendererGL &renderer = RendererGL::instance();
+        render_ready.set_value();
+        ready = true;
+        renderTick(stop_token, window, renderer, *world, world_mutex, render_tick);
+      } catch (...) {
+        if (!ready) render_ready.set_exception(std::current_exception());
+        else {
+          try { throw; }
+          catch (const std::exception &error) {
+            std::cerr << "Render thread failed: " << error.what() << '\n';
+          }
+        }
+      }
+      if (context_initialized) {
+        RendererGL::shutdown();
+        window.shutdownGL();
+      }
     }};
+    render_startup.get();
+#else
+    std::jthread t2{[&](std::stop_token stop_token) {
+      renderTick(stop_token, window, renderer, camera, *world, world_mutex, render_tick);
+    }};
+#endif
     std::jthread t3{[&](std::stop_token stop_token) {
       inputTick(stop_token, window, camera, mouse_sensitivity);
     }};
 
     // diagnostic thread; put whatever prints in here
-    #ifdef MEEP_DEBUG
+#ifdef MEEP_DEBUG
     std::jthread t4{[&](std::stop_token stop_token){
       while(!stop_token.stop_requested()){
         printf("%s %.2f TPS\n", world_tick.name.c_str(), world_tick.averageTPS(10));
@@ -267,7 +277,7 @@ int main(int argc, char* argv[]){
         std::this_thread::sleep_for(std::chrono::seconds(1));
       }
     }};
-    #endif
+#endif
     
     window.join();
   

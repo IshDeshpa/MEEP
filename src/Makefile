@@ -16,7 +16,25 @@ LUT_SYM := $(if $(filter --sym,$(FLAGS)),1,0)
 LUT_OUTPUT := build/lut_a$(LUT_AGE)_p$(LUT_PROB)_s$(LUT_SYM).bin
 # subfolders whose sources are compiled in; includes are relative to src/
 # (e.g. #include "render/camera.h")
-MODULES  := render state extra window tick
+RENDERER ?= GL
+FORCE_GLX ?= 0
+FORCE_HOST_COPY ?= 0
+ifneq ($(FORCE_HOST_COPY),0)
+ifneq ($(FORCE_HOST_COPY),1)
+$(error FORCE_HOST_COPY must be 0 or 1)
+endif
+endif
+ifneq ($(filter $(FORCE_GLX),0 1),$(FORCE_GLX))
+$(error FORCE_GLX must be 0 or 1)
+endif
+ifeq ($(RENDERER),CUDA)
+RENDER_MODULE := render
+else ifeq ($(RENDERER),GL)
+RENDER_MODULE := renderGL
+else
+$(error RENDERER must be 'CUDA' or 'GL', got '$(RENDERER)')
+endif
+MODULES  := $(RENDER_MODULE) state extra mouse tick
 MODULES  := $(foreach m,$(MODULES),$(if $(wildcard $(m)),$(m)))
 
 # Debug flag table. Add flags to a row; higher rows explicitly inherit lower
@@ -27,6 +45,15 @@ DEBUG_FLAGS_1 := MEEP_DEBUG
 DEBUG_FLAGS_2 := $(DEBUG_FLAGS_1) MEEP_DEBUG_RENDER_TRACE
 
 DEBUG    ?= 0
+
+FEATURES ?= LIGHTING,TRANSPARENCY,FACEMASK
+empty :=
+space := $(empty) $(empty)
+comma := ,
+hash := \#
+FEATURE_FLAGS := $(addprefix -DMEEP_FEATURE_,$(subst $(comma),$(space),$(FEATURES)))
+SHADER_DEFINES := $(foreach feature,$(subst $(comma),$(space),$(FEATURES)),$(hash)define MEEP_FEATURE_$(feature) 1\n)
+
 MOUSE_MODE ?= 0
 ifneq ($(words $(MOUSE_MODE)),1)
 $(error MOUSE_MODE must be 0 (X11), 1 (WSL), or 2 (Xpra))
@@ -41,13 +68,36 @@ endif
 DEBUG_FLAGS := $(DEBUG_FLAGS_$(DEBUG))
 
 DEFINES  := -DGLM_ENABLE_EXPERIMENTAL -DMEEP_SRC_DIR='"$(CURDIR)"'
+DEFINES += $(FEATURE_FLAGS)
+DEFINES += -DMEEP_SHADER_DEFINES='"$(SHADER_DEFINES)"'
 # tick.hpp uses #ifdef, so MEEP_DEBUG must be absent at DEBUG=0.
 DEFINES += $(addprefix -D,$(addsuffix =1,$(DEBUG_FLAGS)))
 DEFINES += -DMEEP_MOUSE_MODE=$(MOUSE_MODE)
+ifeq ($(FORCE_GLX),1)
+DEFINES += -DMEEP_FORCE_GLX=true
+else
+DEFINES += -DMEEP_FORCE_GLX=false
+endif
+ifeq ($(FORCE_HOST_COPY),1)
+DEFINES += -DMEEP_FORCE_HOST_COPY=1
+else
+DEFINES += -DMEEP_FORCE_HOST_COPY=0
+endif
+ifeq ($(RENDERER),GL)
+DEFINES += -DMEEP_ENABLE_GL_INTEROP
+endif
 
 CXXFLAGS := --std=c++20 -O3 -Wall -Wextra $(DEFINES) -I$(GLM_DIR) -I.
 # libraries go after the objects on the link line, so they are kept by the linker
 LDLIBS   := -lX11 -lXi
+ifeq ($(RENDERER),GL)
+# pkg-config supplies nonstandard include/library paths when available.
+IMGUI_CFLAGS := -Iimgui -Iimgui/backends
+GL_CFLAGS ?= $(shell pkg-config --cflags gl glew egl 2>/dev/null)
+GL_LIBS ?= $(or $(shell pkg-config --libs gl glew egl 2>/dev/null),-lGLEW -lGL -lEGL)
+CXXFLAGS += $(GL_CFLAGS) $(IMGUI_CFLAGS)
+LDLIBS += $(filter-out -lX11,$(GL_LIBS))
+endif
 TARGET   := main
 ARGS     ?=
 SANITIZER ?=
@@ -58,6 +108,11 @@ GDB       ?= gdb
 GDB_FLAGS ?= --args
 COMPUTE_SANITIZER ?= compute-sanitizer
 COMPUTE_SANITIZER_FLAGS ?= --tool memcheck
+NCU ?= $(or $(shell command -v ncu 2>/dev/null),$(lastword $(sort $(wildcard $(CUDA_HOME)/bin/ncu $(CUDA_HOME)/nsight-compute-*/ncu /opt/nvidia/nsight-compute/*/ncu))),ncu)
+LAUNCH_COUNT ?= 50
+NCU_FLAGS ?= --export=all-kernels --launch-count=$(LAUNCH_COUNT) --kill=yes --set=basic --section=PmSampling
+NSYS ?= nsys
+NSYS_FLAGS ?= profile --trace=cuda
 
 ifneq ($(DEBUG),0)
 OBJ_DIR := build/debug-$(DEBUG)
@@ -67,7 +122,7 @@ endif
 # Keep sanitizer objects separate so changing SANITIZER never reuses stale objects.
 ifneq ($(SANITIZER),)
 OBJ_DIR := build/$(SANITIZER)$(if $(filter-out 0,$(DEBUG)),/debug-$(DEBUG))
-CXXFLAGS := $(filter-out -O3,$(CXXFLAGS)) -O1 -g -fno-omit-frame-pointer
+CXXFLAGS := $(filter-out -O0 -O3,$(CXXFLAGS)) -O1 -g -fno-omit-frame-pointer
 endif
 ifeq ($(SANITIZER),address)
 CXXFLAGS += -fsanitize=address
@@ -90,6 +145,10 @@ CUDA_HOME ?= /mnt/Work/cuda-12.9
 CUDA_HOST_CXX ?= /usr/bin/g++-14
 endif
 
+ifeq ($(RENDERER),GL)
+OBJ_DIR := $(OBJ_DIR)/renderGL
+endif
+
 # CUDA install root, detected in order: the nvcc already on PATH (symlinks
 # resolved), then the usual locations. Override with `make CUDA_HOME=/path`.
 CUDA_NVCC_PATH := $(shell readlink -f "$$(command -v nvcc)" 2>/dev/null)
@@ -109,12 +168,15 @@ CXXFLAGS += -I$(CUDA_INC)
 endif
 # Device linking supports out-of-line helpers; LTO enables cross-file inlining.
 NVCCFLAGS := --std=c++20 --expt-relaxed-constexpr -O3 -rdc=true -dlto -arch=$(CUDA_ARCH) -Xcompiler -Wall,-Wextra $(DEFINES) -I$(GLM_DIR) -I.$(if $(CUDA_INC), -I$(CUDA_INC))
+ifeq ($(RENDERER),GL)
+NVCCFLAGS += $(GL_CFLAGS) $(IMGUI_CFLAGS)
+endif
 ifneq ($(DEBUG),0)
 # -G (device debug) cannot be combined with -dlto, so LTO is dropped here
 NVCCFLAGS := $(filter-out -O3 -dlto,$(NVCCFLAGS)) -O0 -g -G
 endif
 ifneq ($(SANITIZER),)
-NVCCFLAGS := $(filter-out -O3,$(NVCCFLAGS)) -O1 -g -Xcompiler=-fno-omit-frame-pointer
+NVCCFLAGS := $(filter-out -O0 -O3,$(NVCCFLAGS)) -O1 -g -Xcompiler=-fno-omit-frame-pointer
 endif
 ifeq ($(SANITIZER),address)
 NVCCFLAGS += -Xcompiler=-fsanitize=address
@@ -128,6 +190,10 @@ else ifeq ($(RUNNER),valgrind)
 RUN_COMMAND := $(VALGRIND) $(VALGRIND_FLAGS)
 else ifeq ($(RUNNER),compute-sanitizer)
 RUN_COMMAND := $(COMPUTE_SANITIZER) $(COMPUTE_SANITIZER_FLAGS)
+else ifeq ($(RUNNER),ncu)
+RUN_COMMAND := $(NCU) $(NCU_FLAGS)
+else ifeq ($(RUNNER),nsys)
+RUN_COMMAND := $(NSYS) $(NSYS_FLAGS)
 else ifeq ($(RUNNER),gdb)
 RUN_COMMAND := $(GDB) $(GDB_FLAGS)
 else ifeq ($(RUNNER),address)
@@ -141,7 +207,7 @@ $(error RUNNER=thread requires SANITIZER=thread)
 endif
 RUN_COMMAND :=
 else
-$(error RUNNER must be empty, 'valgrind', 'compute-sanitizer', 'gdb', 'address', or 'thread')
+$(error RUNNER must be empty, 'valgrind', 'compute-sanitizer', 'ncu', 'nsys', 'gdb', 'address', or 'thread')
 endif
 
 ifeq ($(BACKEND),zluda)
@@ -160,6 +226,10 @@ vpath %.cu  $(MODULES) $(TEST_DIR)
 vpath %.h   $(MODULES)
 vpath %.hpp $(MODULES)
 SRCS     := $(wildcard *.cpp $(MODULES:%=%/*.cpp))
+ifeq ($(RENDERER),GL)
+# The X11/EGL window uses a custom platform layer; ImGui has no Xlib backend.
+SRCS += $(wildcard imgui/*.cpp) imgui/backends/imgui_impl_opengl3.cpp
+endif
 CU_SRCS  := $(wildcard *.cu $(MODULES:%=%/*.cu))
 TEST_SRCS    := $(wildcard $(TEST_DIR)/*.cpp)
 TEST_CU_SRCS := $(wildcard $(TEST_DIR)/*.cu)
@@ -183,12 +253,12 @@ all: $(TARGET)
 
 # All modes publish the same main executable, so relink when switching modes
 # even when that mode's existing objects are older than the current executable.
-$(TARGET): $(OBJS) build/main.mode | $(ALPHA_LUT)
+$(TARGET): $(OBJS) build/main.mode | $(LUT)
 	$(LINK) -o $@ $(OBJS) $(LDLIBS)
 
 build/main.mode: force-main-mode
 	@mkdir -p $(dir $@)
-	@printf '%s\n' 'BACKEND=$(BACKEND) DEBUG=$(DEBUG) SANITIZER=$(SANITIZER) FLAGS=$(DEBUG_FLAGS) MOUSE_MODE=$(MOUSE_MODE)' > $@.tmp
+	@printf '%s\n' 'BACKEND=$(BACKEND) RENDERER=$(RENDERER) FORCE_GLX=$(FORCE_GLX) DEBUG=$(DEBUG) SANITIZER=$(SANITIZER) FLAGS=$(DEBUG_FLAGS) MOUSE_MODE=$(MOUSE_MODE) LDLIBS=$(LDLIBS)' > $@.tmp
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
 
@@ -209,6 +279,8 @@ lut: state/lut_gen.py
 
 alpha-lut: $(ALPHA_LUT)
 
+new-lut: $(LUT)
+
 # World generation is a standalone Python tool and does not require CUDA.
 gen_world:
 	$(PYTHON) tests/gen_world.py $(ARGS)
@@ -217,11 +289,15 @@ gen_world:
 test-mouse: $(OBJ_DIR)/host-tests/mouse_input_test
 	./$(OBJ_DIR)/host-tests/mouse_input_test
 
-$(OBJ_DIR)/host-tests/mouse_input_test: tests/mouse_input_test.cpp window/pointer_motion.hpp config.hpp $(OBJ_DIR)/debug.flags
+$(OBJ_DIR)/host-tests/mouse_input_test: tests/mouse_input_test.cpp mouse/pointer_motion.hpp config.hpp $(OBJ_DIR)/debug.flags
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
 $(ALPHA_LUT): state/lut_gen_alpha.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) $< $@
+
+$(LUT): state/lut_gen.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) $< $@
 
@@ -242,15 +318,15 @@ $(TEST_CPP_TARGETS): $(OBJ_DIR)/$(TEST_DIR)/%: $(OBJ_DIR)/$(TEST_DIR)/%.o $(LIB_
 $(TEST_CU_TARGETS): $(OBJ_DIR)/$(TEST_DIR)/%: $(OBJ_DIR)/$(TEST_DIR)/%.cu.o $(LIB_OBJS)
 	$(TEST_LINK) -o $@ $^ $(LDLIBS)
 
-$(OBJ_DIR)/$(TEST_DIR)/world_blank: | $(ALPHA_LUT)
+$(OBJ_DIR)/$(TEST_DIR)/world_blank: | $(LUT)
 
 $(TEST_NAMES): %: $(OBJ_DIR)/$(TEST_DIR)/%
 
-$(TEST_NAMES:%=run-%): run-%: % | $(ALPHA_LUT)
-	$(RUN_ENV) $(RUN_COMMAND) ./$(OBJ_DIR)/$(TEST_DIR)/$* $(if $(filter world_blank,$*),$(if $(strip $(ARGS)),$(ARGS),"$(abspath $(ALPHA_LUT))"),$(ARGS))
+$(TEST_NAMES:%=run-%): run-%: % | $(LUT)
+	$(RUN_ENV) $(RUN_COMMAND) ./$(OBJ_DIR)/$(TEST_DIR)/$* $(if $(filter world_blank,$*),$(if $(strip $(ARGS)),$(ARGS),"$(abspath $(LUT))"),$(ARGS))
 
-run: $(TARGET) | $(ALPHA_LUT)
-	$(RUN_ENV) $(RUN_COMMAND) ./$(TARGET) --lut "$(abspath $(ALPHA_LUT))" $(ARGS)
+run: $(TARGET) | $(LUT)
+	$(RUN_ENV) $(RUN_COMMAND) ./$(TARGET) --lut "$(abspath $(LUT))" $(ARGS)
 
 # rename parameters/locals to match .clang-tidy
 # one clang-tidy job per source file, so `make -jN format` runs N of them at once
@@ -273,12 +349,15 @@ help:
 	@echo "  run                 build and run $(TARGET) with the alpha LUT (ARGS can override --lut)"
 	@echo "  lut                 generate LUT; FLAGS="--age --prob --sym" selects features"
 	@echo "  alpha-lut           generate/update $(ALPHA_LUT) from the alpha rules (no CUDA needed)"
+	@echo "  new-lut             generate/update $(LUT) from the new rules (no CUDA needed)"
 	@echo "  gen_world           generate a world with ARGS='ELEMENT [OUTPUT]' or '--json INPUT [OUTPUT]'"
 	@echo "  test-mouse          run host mouse input/default checks (no CUDA or display needed)"
 	@echo "  <test-name>         build tests/<test-name>.cpp into $(OBJ_DIR)/$(TEST_DIR)/<test-name>"
 	@echo "  run-<test-name>     build and run that test"
 	@echo "  RUNNER=valgrind     run any run* target under Valgrind Memcheck"
 	@echo "  RUNNER=compute-sanitizer  run any run* target under NVIDIA Compute Sanitizer (memcheck by default)"
+	@echo "  RUNNER=ncu          profile CUDA kernels with Nsight Compute"
+	@echo "  RUNNER=nsys         profile a CUDA timeline with Nsight Systems"
 	@echo "  RUNNER=gdb          launch any run* target in GDB"
 	@echo "  DEBUG=<level>       select flags from the table below; nonzero levels use -O0 -g and CUDA -G"
 	@echo "  SANITIZER=address   build with AddressSanitizer (separate build/address/)"
@@ -286,6 +365,8 @@ help:
 	@echo "  RUNNER=address|thread   run directly with the matching sanitizer build"
 	@echo "  VALGRIND_FLAGS=...      override Valgrind options"
 	@echo "  COMPUTE_SANITIZER_FLAGS=...  override Compute Sanitizer options (default: --tool memcheck)"
+	@echo "  NCU_FLAGS=...           Nsight Compute options (default: --export=all-kernels --launch-count=$(LAUNCH_COUNT) --kill=yes --set=basic --section=PmSampling)"
+	@echo "  NSYS_FLAGS=...          Nsight Systems command and options (default: profile --trace=cuda)"
 	@echo "  GDB_FLAGS=...           override GDB options"
 	@echo "  format              run clang-tidy --fix on all C++, CUDA, and header files"
 	@echo "  clean               remove build/ and $(TARGET)"
@@ -296,12 +377,20 @@ help:
 	@echo
 	@echo "Variables (override as make VAR=value):"
 	@echo '  ARGS="..."          arguments passed to run and run-<test-name>'
-	@echo "  RUNNER=$(RUNNER)  valgrind | compute-sanitizer | gdb | address | thread"
+	@echo "  RUNNER=$(RUNNER)  valgrind | compute-sanitizer | ncu | nsys | gdb | address | thread"
 	@echo "  DEBUG=$(DEBUG)            available levels: $(DEBUG_LEVELS)"
+	@echo "  FEATURES=$(FEATURES)    comma-separated feature names (e.g. FOO,BAR)"
 	@echo "  MOUSE_MODE=$(MOUSE_MODE)        0: X11, 1: WSL, 2: Xpra"
+	@echo "  RENDERER=$(RENDERER)       CUDA | GL (selects render/ or renderGL/)"
+	@echo "  FORCE_GLX=$(FORCE_GLX)       1: use GLX without trying EGL"
+	@echo "  FORCE_HOST_COPY=$(FORCE_HOST_COPY)  1: disable CUDA-OpenGL interop"
+	@echo "  GL_CFLAGS=$(GL_CFLAGS) GL_LIBS=$(GL_LIBS) (override OpenGL flags for RENDERER=GL)"
 	@echo "  SANITIZER=$(SANITIZER)  address | thread"
 	@echo "  VALGRIND_FLAGS=$(VALGRIND_FLAGS)"
 	@echo "  GDB_FLAGS=$(GDB_FLAGS)"
+	@echo "  LAUNCH_COUNT=$(LAUNCH_COUNT)  number of kernel launches to profile with NCU"
+	@echo "  NCU=$(NCU) NCU_FLAGS=$(NCU_FLAGS)"
+	@echo "  NSYS=$(NSYS) NSYS_FLAGS=$(NSYS_FLAGS)"
 	@echo "  BACKEND=$(BACKEND)        cuda | zluda (zluda runs binaries with LD_LIBRARY_PATH=$(ZLUDA_DIR))"
 	@echo "  ZLUDA_DIR=$(ZLUDA_DIR)"
 	@echo "  ROCM_LIB_DIR=$(ROCM_LIB_DIR)"

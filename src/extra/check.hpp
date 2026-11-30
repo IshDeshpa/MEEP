@@ -13,3 +13,9 @@ namespace meep {
         CUDA_CHECK(cudaGetLastError());                           \
         CUDA_CHECK(cudaDeviceSynchronize());                      \
     } while (0)
+
+#define KERNEL_CHECK_STREAM(stream)                               \
+    do {                                                          \
+        CUDA_CHECK(cudaGetLastError());                           \
+        CUDA_CHECK(cudaStreamSynchronize(stream));                \
+    } while (0)

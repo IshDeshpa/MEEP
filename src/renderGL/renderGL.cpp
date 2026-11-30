@@ -1,0 +1,317 @@
+#include "renderGL/renderGL.hpp"
+#include "extra/device_resources.hpp"
+#include "renderGL/cube.hpp"
+#include "renderGL/window.hpp"
+#include "renderGL/camera.hpp"
+#include "tick/tick.hpp"
+#include <cuda_gl_interop.h>
+#include <fstream>
+#include <glm/ext/matrix_float4x4.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <iterator>
+#include <stdexcept>
+#include <utility>
+
+static std::string loadShaderSource(const char *path){
+  std::ifstream file(path, std::ios::binary);
+  if (!file) throw std::runtime_error(std::string("Unable to open shader: ") + path);
+  std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (file.bad()) throw std::runtime_error(std::string("Unable to read shader: ") + path);
+  return source;
+}
+
+void renderTick(std::stop_token stop_token, GameWindow &window,
+                RendererGL &renderer, WorldState &world,
+                std::mutex &world_mutex, TickSource &render_tick){
+  if (!window.isGLContextCurrent())
+    throw std::runtime_error("renderTick requires a current OpenGL context");
+
+  while (!stop_token.stop_requested()) {
+    const auto start = Clock::now();
+    window.bindFramebuffer();
+
+    glClearColor(25/255.0f, 25/255.0f, 25/255.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    renderer.render(world, world_mutex);
+
+    window.present();
+    render_tick.incAndWait(start);
+  }
+}
+
+bool RendererGL::isGLContextCurrent() const {
+  return GameWindow::instance().isGLContextCurrent();
+}
+
+void RendererGL::render(WorldState &ws, std::mutex &world_mutex){
+  DeviceBufferPtr<CellInstance> visible_instances;
+  {
+    std::lock_guard lock(world_mutex);
+    visible_instances = buildVisibleCells(ws);
+    // Finish GPU reads of the world before allowing updates or buffer swaps.
+    CUDA_CHECK(cudaStreamSynchronize(render_stream));
+  }
+  glm::mat4 view = glm::mat4(CameraGL::instance().getV());
+
+  if(visible_instances){
+    auto transparent = splitTransparentCells(std::move(visible_instances));
+    sortTransparentCells(std::move(transparent), view);
+  } else {
+    opaque_instances->setSize(0);
+    transparent_instances_sorted->setSize(0);
+  }
+  
+  glUseProgram(this->program);
+
+  glm::mat4 vp = glm::mat4(CameraGL::instance().getP()) * view;
+  GLint vp_location = glGetUniformLocation(program, "uVP");
+
+  // give the shader VP
+  glUniformMatrix4fv(vp_location, 1, GL_FALSE, glm::value_ptr(vp));
+  
+  glm::vec3 light_loc = this->ls.loc;
+  GLint light_loc_location = glGetUniformLocation(program, "uLightLoc");
+  GLint light_ambient_location = glGetUniformLocation(program, "uLightAmbient");
+  GLint light_intensity_location = glGetUniformLocation(program, "uLightIntensity");
+
+  // give the fragment shader light info
+  glUniform3fv(light_loc_location, 1, glm::value_ptr(light_loc));
+  glUniform1f(light_ambient_location, this->ls.ambient);
+  glUniform1f(light_intensity_location, this->ls.intensity);
+
+  glBindVertexArray(cube.vao);
+
+  // just a little helper
+  auto bind_instances = [](GLuint buffer) {
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glVertexAttribIPointer(2, 3, GL_INT, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, coord)));
+    glVertexAttribIPointer(3, 4, GL_UNSIGNED_BYTE, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, color)));
+    glVertexAttribIPointer(4, 1, GL_UNSIGNED_BYTE, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, facemask)));
+  };
+
+  glEnable(GL_DEPTH_TEST);
+  glDepthMask(GL_TRUE);
+  glDisable(GL_BLEND);
+  bind_instances(opaque_instances->buffer());
+  glDrawElementsInstanced(
+      GL_TRIANGLES,
+      Cube::indices.size(),
+      GL_UNSIGNED_INT,
+      nullptr,
+      this->opaque_instances->size()
+  );
+
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glDepthMask(GL_FALSE);
+  bind_instances(transparent_instances_sorted->buffer());
+  glDrawElementsInstanced(GL_TRIANGLES, Cube::indices.size(), GL_UNSIGNED_INT,
+                          nullptr, transparent_instances_sorted->size());
+  glDepthMask(GL_TRUE);
+  glDisable(GL_BLEND);
+
+  // disable shit
+  glBindVertexArray(0);
+  glUseProgram(0);
+}
+
+RendererGL &RendererGL::instance(){
+  auto &renderer = threadInstance();
+  if (!renderer) renderer.reset(new RendererGL());
+  return *renderer;
+}
+
+std::unique_ptr<RendererGL> &RendererGL::threadInstance(){
+  static thread_local std::unique_ptr<RendererGL> renderer;
+  return renderer;
+}
+
+void RendererGL::shutdown(){
+  threadInstance().reset();
+}
+
+GLuint RendererGL::compileShader(GLenum type, const std::string &source){
+  const auto version_end = source.find('\n');
+  if (version_end == std::string::npos)
+    throw std::runtime_error("Shader source is missing a #version line");
+  const std::string shader_source = source.substr(0, version_end + 1) +
+      MEEP_SHADER_DEFINES "\n#line 2\n" + source.substr(version_end + 1);
+  GLuint shader = glCreateShader(type);
+  if (!shader) throw std::runtime_error("Unable to create shader");
+  const char *text = shader_source.c_str();
+  glShaderSource(shader, 1, &text, nullptr);
+  glCompileShader(shader);
+
+  GLint success = GL_FALSE;
+  glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
+  if (!success) {
+    GLint length = 0;
+    glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &length);
+    std::vector<char> log(length > 0 ? length : 1, '\0');
+    glGetShaderInfoLog(shader, static_cast<GLsizei>(log.size()), nullptr, log.data());
+    glDeleteShader(shader);
+    throw std::runtime_error(std::string("Shader compilation failed: ") + log.data());
+  }
+  return shader;
+}
+
+GLuint RendererGL::createProgram(const std::string &vertex_source,
+                                 const std::string &fragment_source){
+  GLuint vertex = compileShader(GL_VERTEX_SHADER, vertex_source);
+  GLuint fragment = 0;
+  try {
+    fragment = compileShader(GL_FRAGMENT_SHADER, fragment_source);
+  } catch (...) {
+    glDeleteShader(vertex);
+    throw;
+  }
+
+  GLuint program = glCreateProgram();
+  if (!program) {
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    throw std::runtime_error("Unable to create shader program");
+  }
+  glAttachShader(program, vertex);
+  glAttachShader(program, fragment);
+  glLinkProgram(program);
+  glDeleteShader(vertex);
+  glDeleteShader(fragment);
+
+  GLint success = GL_FALSE;
+  glGetProgramiv(program, GL_LINK_STATUS, &success);
+  if (!success) {
+    GLint length = 0;
+    glGetProgramiv(program, GL_INFO_LOG_LENGTH, &length);
+    std::vector<char> log(length > 0 ? length : 1, '\0');
+    glGetProgramInfoLog(program, static_cast<GLsizei>(log.size()), nullptr, log.data());
+    glDeleteProgram(program);
+    throw std::runtime_error(std::string("Shader linking failed: ") + log.data());
+  }
+  return program;
+}
+
+RendererGL::RendererGL() : cube(Cube::vertices, Cube::indices){
+  CUDA_CHECK(cudaStreamCreate(&render_stream));
+  try {
+    this->opaque_instances = std::make_unique<DeviceVector<CellInstance>>(64, render_stream, GameWindow::instance().usesCudaGLInterop());
+    this->transparent_instances_sorted = std::make_unique<DeviceVector<CellInstance>>(64, render_stream, GameWindow::instance().usesCudaGLInterop());
+
+    const auto vertex_source = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/vert.glsl");
+    const auto fragment_source = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/frag.glsl");
+    program = createProgram(vertex_source, fragment_source);
+  } catch (...) {
+    opaque_instances.reset();
+    transparent_instances_sorted.reset();
+    cudaStreamDestroy(render_stream);
+    throw;
+  }
+
+  glBindVertexArray(this->cube.vao);
+  glBindBuffer(GL_ARRAY_BUFFER, this->cube.vbo);
+
+  // Vertex positions in the shared cube mesh.
+  glVertexAttribPointer(
+    0,
+    3,
+    GL_FLOAT,
+    GL_FALSE,
+    6 * sizeof(float),
+    nullptr
+  );
+  glEnableVertexAttribArray(0);
+  glVertexAttribDivisor(0, 0);
+
+  // Face normals in the shared cube mesh.
+  glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float),
+                        reinterpret_cast<void *>(3 * sizeof(float)));
+  glEnableVertexAttribArray(1);
+  glVertexAttribDivisor(1, 0);
+
+  glBindBuffer(GL_ARRAY_BUFFER, this->opaque_instances->buffer());
+
+  // Positions in the instance buffer
+  glVertexAttribIPointer(
+    2,
+    3,
+    GL_INT,
+    sizeof(CellInstance),
+    reinterpret_cast<void *>(offsetof(CellInstance, coord))
+  );
+  glEnableVertexAttribArray(2);
+  glVertexAttribDivisor(2, 1);
+
+  // Colors in the instance buffer
+  glVertexAttribIPointer(
+    3,
+    4,
+    GL_UNSIGNED_BYTE,
+    sizeof(CellInstance),
+    reinterpret_cast<void *>(offsetof(CellInstance, color))
+  );
+  glEnableVertexAttribArray(3);
+  glVertexAttribDivisor(3, 1);
+
+  // Facemask in the instance buffer
+  glVertexAttribIPointer(
+    4,
+    1,
+    GL_UNSIGNED_BYTE,
+    sizeof(CellInstance),
+    reinterpret_cast<void *>(offsetof(CellInstance, facemask))
+  );
+  glEnableVertexAttribArray(4);
+  glVertexAttribDivisor(4, 1);
+
+  glBindVertexArray(0);
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+RendererGL::~RendererGL(){
+  if (program) glDeleteProgram(program);
+  opaque_instances.reset();
+  transparent_instances_sorted.reset();
+  if (render_stream) cudaStreamDestroy(render_stream);
+}
+
+RenderMeshGL::~RenderMeshGL(){
+  if (ebo) glDeleteBuffers(1, &ebo);
+  if (vbo) glDeleteBuffers(1, &vbo);
+  if (vao) glDeleteVertexArrays(1, &vao);
+}
+
+RenderMeshGL::RenderMeshGL(std::vector<float> verts, std::vector<unsigned> indices){
+  if(!GameWindow::instance().isGLContextCurrent()){
+    throw std::runtime_error("Trying to construct a RenderEntityGL while not on the render thread!");
+  }
+
+  glGenVertexArrays(1, &vao); // vertex attribute data (for each vertex, what position does what attribute sit at)
+  glGenBuffers(1, &vbo); // vertex buffer
+  glGenBuffers(1, &ebo); // index buffer
+  
+  // make this the current target vert attr array
+  // all subsequent ops that use vertex attr arrays will assume we use this one
+  glBindVertexArray(vao); 
+
+  // GL_ARRAY_BUFFER targets this vbo whenever this vao is used
+  glBindBuffer(GL_ARRAY_BUFFER, vbo);
+  glBufferData(
+    GL_ARRAY_BUFFER,
+    verts.size() * sizeof(float),
+    verts.data(),
+    GL_STATIC_DRAW
+  );
+
+  // GL_ELEMENT_ARRAY_BUFFER targets this ebo whenever this vao is used
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+  glBufferData(
+    GL_ELEMENT_ARRAY_BUFFER,
+    indices.size() * sizeof(unsigned),
+    indices.data(),
+    GL_STATIC_DRAW
+  );
+
+  // unbind this vao
+  glBindVertexArray(0);
+}
