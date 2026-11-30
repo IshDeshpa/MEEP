@@ -30,5 +30,11 @@ constexpr glm::vec3 LIGHT_SOURCE_POS = glm::vec3(-4.0f, 10.0f, 4.0f);
 #error "MEEP_MOUSE_MODE must be 0 (X11), 1 (WSL), or 2 (Xpra)"
 #endif
 
+#if MEEP_MOUSE_MODE == 0 || MEEP_MOUSE_MODE == 2
 constexpr double MOUSE_SENSITIVITY = 0.002;
+#endif
+
+#if MEEP_MOUSE_MODE == 1
+constexpr double MOUSE_SENSITIVITY = 0.1;
+#endif
 

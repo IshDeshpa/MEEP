@@ -212,7 +212,7 @@ int main(int argc, char* argv[]){
 
     GameWindow& window = GameWindow::instance();
 #ifdef MEEP_ENABLE_GL_INTEROP
-    window.initSlider(world_tick_speed, 0, 10, "Ticks per second");
+    window.initSlider(world_tick_speed, 0, 100, "Ticks per second");
 #endif
 #ifndef MEEP_ENABLE_GL_INTEROP
     Renderer& renderer = Renderer::instance();
