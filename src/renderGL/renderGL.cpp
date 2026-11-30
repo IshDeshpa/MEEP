@@ -129,9 +129,14 @@ void RendererGL::shutdown(){
 }
 
 GLuint RendererGL::compileShader(GLenum type, const std::string &source){
+  const auto version_end = source.find('\n');
+  if (version_end == std::string::npos)
+    throw std::runtime_error("Shader source is missing a #version line");
+  const std::string shader_source = source.substr(0, version_end + 1) +
+      MEEP_SHADER_DEFINES "\n#line 2\n" + source.substr(version_end + 1);
   GLuint shader = glCreateShader(type);
   if (!shader) throw std::runtime_error("Unable to create shader");
-  const char *text = source.c_str();
+  const char *text = shader_source.c_str();
   glShaderSource(shader, 1, &text, nullptr);
   glCompileShader(shader);
 

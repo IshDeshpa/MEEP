@@ -29,7 +29,9 @@ FEATURES ?=
 empty :=
 space := $(empty) $(empty)
 comma := ,
+hash := \#
 FEATURE_FLAGS := $(addprefix -DMEEP_FEATURE_,$(subst $(comma),$(space),$(FEATURES)))
+SHADER_DEFINES := $(foreach feature,$(subst $(comma),$(space),$(FEATURES)),$(hash)define MEEP_FEATURE_$(feature) 1\n)
 MOUSE_MODE ?= 0
 ifneq ($(words $(MOUSE_MODE)),1)
 $(error MOUSE_MODE must be 0 (X11), 1 (WSL), or 2 (Xpra))
@@ -45,6 +47,7 @@ DEBUG_FLAGS := $(DEBUG_FLAGS_$(DEBUG))
 
 DEFINES  := -DGLM_ENABLE_EXPERIMENTAL -DMEEP_SRC_DIR='"$(CURDIR)"'
 DEFINES += $(FEATURE_FLAGS)
+DEFINES += -DMEEP_SHADER_DEFINES='"$(SHADER_DEFINES)"'
 # tick.hpp uses #ifdef, so MEEP_DEBUG must be absent at DEBUG=0.
 DEFINES += $(addprefix -D,$(addsuffix =1,$(DEBUG_FLAGS)))
 DEFINES += -DMEEP_MOUSE_MODE=$(MOUSE_MODE)
