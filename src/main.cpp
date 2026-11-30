@@ -80,10 +80,16 @@ void inputTick(std::stop_token stop_token, GameWindow& window, Camera& camera,
 
 void worldTick(std::stop_token stop_token) {
   while (!stop_token.stop_requested()) {
-    if (WORLD_TICK_RATE <= 0.0F) {
+#ifdef MEEP_ENABLE_GL_INTEROP
+    const TickRate rate = static_cast<TickRate>(GameWindow::instance().tickSpeed());
+#else
+    const TickRate rate = WORLD_TICK_RATE;
+#endif
+    if (rate <= 0.0F) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
       continue;
     }
+    world_tick.setRate(rate);
     time_point start = Clock::now();
 
     {
@@ -100,7 +106,7 @@ void worldTick(std::stop_token stop_token) {
 int main(int argc, char* argv[]){
   size_t n = 100, m = 100, k = 100;
   const char* world_path = nullptr;
-  const char* lut_path = ALPHA_LUT_PATH;
+  const char* lut_path = DEFAULT_LUT_PATH;
   double mouse_sensitivity = MOUSE_SENSITIVITY;
   bool dimensions_given = false;
 
@@ -111,7 +117,7 @@ int main(int argc, char* argv[]){
                 << " [--lut FILE] [--mouse-sensitivity VALUE] ([-n N] [-m M] [-k K] | --world FILE)\n"
                 << "Default world: blank AIR interior, 100x100x100.\n"
                 << "Dimensions apply to constructed worlds; --world uses the file dimensions.\n"
-                << "Default LUT: " << ALPHA_LUT_PATH << '\n'
+                << "Default LUT: " << DEFAULT_LUT_PATH << '\n'
 #if MEEP_MOUSE_MODE == 1
                 << "Mouse input: WSL workaround (MEEP_MOUSE_MODE=1).\n"
 #elif MEEP_MOUSE_MODE == 2

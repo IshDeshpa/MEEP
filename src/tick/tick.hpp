@@ -5,6 +5,7 @@
 #include <thread>
 #include <string>
 #include <cstdio>
+#include <atomic>
 
 #ifdef MEEP_DEBUG
 #include <algorithm>
@@ -35,12 +36,14 @@ class TickSource {
 public:
   explicit TickSource(TickRate ticks_per_second) : ticks_per_second(ticks_per_second) {}
   explicit TickSource(TickRate ticks_per_second, std::string name) : name(name), ticks_per_second(ticks_per_second) {}
+  void setRate(TickRate rate) { ticks_per_second.store(rate); }
 
   void incAndWait(Clock::time_point start) {
     counter++;
-    if (ticks_per_second > 0.0F) {
+    const TickRate rate = ticks_per_second.load();
+    if (rate > 0.0F) {
       const auto period = duration_cast<Clock::duration>(
-          duration<float>(1.0F / ticks_per_second));
+          duration<float>(1.0F / rate));
     
       Clock::time_point now = Clock::now();
       if(now < start + period) std::this_thread::sleep_until(start + period);
@@ -76,7 +79,7 @@ public:
   std::string name{"anonymous"};
 
 private:
-  TickRate ticks_per_second{TickRates::SIXTY_TPS};
+  std::atomic<TickRate> ticks_per_second{TickRates::SIXTY_TPS};
 
 #ifdef MEEP_DEBUG
   std::mutex history_mutex;

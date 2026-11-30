@@ -4,6 +4,7 @@ OBJ_DIR  := build
 PYTHON   ?= python3
 # Shared by normal/debug builds; this is generated data, not an object file.
 ALPHA_LUT := build/lut_alpha.bin
+LUT := build/lut.bin
 # subfolders whose sources are compiled in; includes are relative to src/
 # (e.g. #include "render/camera.h")
 RENDERER ?= GL
@@ -62,9 +63,10 @@ CXXFLAGS := --std=c++20 -O3 -Wall -Wextra $(DEFINES) -I$(GLM_DIR) -I.
 LDLIBS   := -lX11 -lXi
 ifeq ($(RENDERER),GL)
 # pkg-config supplies nonstandard include/library paths when available.
+IMGUI_CFLAGS := -Iimgui -Iimgui/backends
 GL_CFLAGS ?= $(shell pkg-config --cflags gl glew egl 2>/dev/null)
 GL_LIBS ?= $(or $(shell pkg-config --libs gl glew egl 2>/dev/null),-lGLEW -lGL -lEGL)
-CXXFLAGS += $(GL_CFLAGS)
+CXXFLAGS += $(GL_CFLAGS) $(IMGUI_CFLAGS)
 LDLIBS += $(filter-out -lX11,$(GL_LIBS))
 endif
 TARGET   := main
@@ -127,7 +129,7 @@ CUDA_HOME ?= $(or $(if $(CUDA_NVCC_PATH),$(patsubst %/bin/nvcc,%,$(CUDA_NVCC_PAT
 # Call nvcc by full path so it finds its helpers (cudafe++, ptxas) even when
 # its bin/ is not on PATH; falls back to plain `nvcc` if nothing was found.
 NVCC      := $(if $(CUDA_HOME),$(CUDA_HOME)/bin/nvcc,nvcc)$(if $(CUDA_HOST_CXX), -ccbin $(CUDA_HOST_CXX))
-CUDA_ARCH ?= sm_89
+CUDA_ARCH ?= sm_75
 # CUDA headers (cuda_runtime.h): override with `make CUDA_INC=/path/to/include`.
 # Defaults to the first existing include dir under CUDA_HOME.
 CUDA_INC  ?= $(patsubst %/cuda_runtime.h,%,$(firstword $(wildcard \
@@ -138,7 +140,7 @@ endif
 # Device linking supports out-of-line helpers; LTO enables cross-file inlining.
 NVCCFLAGS := --std=c++20 --expt-relaxed-constexpr -O3 -rdc=true -dlto -arch=$(CUDA_ARCH) -Xcompiler -Wall,-Wextra $(DEFINES) -I$(GLM_DIR) -I.$(if $(CUDA_INC), -I$(CUDA_INC))
 ifeq ($(RENDERER),GL)
-NVCCFLAGS += $(GL_CFLAGS)
+NVCCFLAGS += $(GL_CFLAGS) $(IMGUI_CFLAGS)
 endif
 ifneq ($(DEBUG),0)
 # -G (device debug) cannot be combined with -dlto, so LTO is dropped here
@@ -195,6 +197,10 @@ vpath %.cu  $(MODULES) $(TEST_DIR)
 vpath %.h   $(MODULES)
 vpath %.hpp $(MODULES)
 SRCS     := $(wildcard *.cpp $(MODULES:%=%/*.cpp))
+ifeq ($(RENDERER),GL)
+# The X11/EGL window uses a custom platform layer; ImGui has no Xlib backend.
+SRCS += $(wildcard imgui/*.cpp) imgui/backends/imgui_impl_opengl3.cpp
+endif
 CU_SRCS  := $(wildcard *.cu $(MODULES:%=%/*.cu))
 TEST_SRCS    := $(wildcard $(TEST_DIR)/*.cpp)
 TEST_CU_SRCS := $(wildcard $(TEST_DIR)/*.cu)
@@ -218,7 +224,7 @@ all: $(TARGET)
 
 # All modes publish the same main executable, so relink when switching modes
 # even when that mode's existing objects are older than the current executable.
-$(TARGET): $(OBJS) build/main.mode | $(ALPHA_LUT)
+$(TARGET): $(OBJS) build/main.mode | $(LUT)
 	$(LINK) -o $@ $(OBJS) $(LDLIBS)
 
 build/main.mode: force-main-mode
@@ -238,9 +244,11 @@ $(OBJ_DIR)/debug.flags: force-main-mode
 
 $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS): $(OBJ_DIR)/debug.flags
 
-lut: $(ALPHA_LUT)
+lut: $(LUT)
 
 alpha-lut: $(ALPHA_LUT)
+
+new-lut: $(LUT)
 
 # World generation is a standalone Python tool and does not require CUDA.
 gen_world:
@@ -255,6 +263,10 @@ $(OBJ_DIR)/host-tests/mouse_input_test: tests/mouse_input_test.cpp mouse/pointer
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
 $(ALPHA_LUT): state/lut_gen_alpha.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) $< $@
+
+$(LUT): state/lut_gen.py
 	@mkdir -p $(dir $@)
 	$(PYTHON) $< $@
 
@@ -275,15 +287,15 @@ $(TEST_CPP_TARGETS): $(OBJ_DIR)/$(TEST_DIR)/%: $(OBJ_DIR)/$(TEST_DIR)/%.o $(LIB_
 $(TEST_CU_TARGETS): $(OBJ_DIR)/$(TEST_DIR)/%: $(OBJ_DIR)/$(TEST_DIR)/%.cu.o $(LIB_OBJS)
 	$(TEST_LINK) -o $@ $^ $(LDLIBS)
 
-$(OBJ_DIR)/$(TEST_DIR)/world_blank: | $(ALPHA_LUT)
+$(OBJ_DIR)/$(TEST_DIR)/world_blank: | $(LUT)
 
 $(TEST_NAMES): %: $(OBJ_DIR)/$(TEST_DIR)/%
 
-$(TEST_NAMES:%=run-%): run-%: % | $(ALPHA_LUT)
-	$(RUN_ENV) $(RUN_COMMAND) ./$(OBJ_DIR)/$(TEST_DIR)/$* $(if $(filter world_blank,$*),$(if $(strip $(ARGS)),$(ARGS),"$(abspath $(ALPHA_LUT))"),$(ARGS))
+$(TEST_NAMES:%=run-%): run-%: % | $(LUT)
+	$(RUN_ENV) $(RUN_COMMAND) ./$(OBJ_DIR)/$(TEST_DIR)/$* $(if $(filter world_blank,$*),$(if $(strip $(ARGS)),$(ARGS),"$(abspath $(LUT))"),$(ARGS))
 
-run: $(TARGET) | $(ALPHA_LUT)
-	$(RUN_ENV) $(RUN_COMMAND) ./$(TARGET) --lut "$(abspath $(ALPHA_LUT))" $(ARGS)
+run: $(TARGET) | $(LUT)
+	$(RUN_ENV) $(RUN_COMMAND) ./$(TARGET) --lut "$(abspath $(LUT))" $(ARGS)
 
 # rename parameters/locals to match .clang-tidy
 # one clang-tidy job per source file, so `make -jN format` runs N of them at once
@@ -303,9 +315,10 @@ $(FORMAT_CU_TARGETS): format/%.cu: %.cu
 help:
 	@echo "Targets:"
 	@echo "  all                 build $(TARGET) (default)"
-	@echo "  run                 build and run $(TARGET) with the alpha LUT (ARGS can override --lut)"
-	@echo "  lut                 generate/update the alpha LUT"
+	@echo "  run                 build and run $(TARGET) with the default LUT (ARGS can override --lut)"
+	@echo "  lut                 generate/update the default LUT"
 	@echo "  alpha-lut           generate/update $(ALPHA_LUT) from the alpha rules (no CUDA needed)"
+	@echo "  new-lut             generate/update $(LUT) from the new rules (no CUDA needed)"
 	@echo "  gen_world           generate a world with ARGS='ELEMENT [OUTPUT]' or '--json INPUT [OUTPUT]'"
 	@echo "  test-mouse          run host mouse input/default checks (no CUDA or display needed)"
 	@echo "  <test-name>         build tests/<test-name>.cpp into $(OBJ_DIR)/$(TEST_DIR)/<test-name>"
@@ -366,4 +379,4 @@ clean:
 # Preserve compiled intermediates, but let missing runtime data be regenerated.
 .SECONDARY: $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS) $(TEST_CPP_TARGETS) $(TEST_CU_TARGETS)
 
-.PHONY: all run lut alpha-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean
+.PHONY: all run lut alpha-lut new-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean

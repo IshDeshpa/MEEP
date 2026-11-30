@@ -4,6 +4,7 @@
 #include <EGL/eglext.h>
 #include <cuda_runtime_api.h>
 #include <cstdlib>
+#include <algorithm>
 #include <vector>
 #include <X11/X.h>
 #include <X11/Xlib.h>
@@ -11,7 +12,9 @@
 #include <X11/XKBlib.h>
 #include <stdexcept>
 #include <string>
-#include <string_view>
+
+#include "imgui.h"
+#include "imgui_impl_opengl3.h"
 
 GameWindow &GameWindow::instance(){
    static GameWindow window;
@@ -19,6 +22,7 @@ GameWindow &GameWindow::instance(){
 }
 
 GameWindow::GameWindow(){
+   tick_speed.store(static_cast<int>(std::clamp(WORLD_TICK_RATE, 0.0f, 100.0f)));
    if (XInitThreads() == 0) {
       throw std::runtime_error("Unable to initialize Xlib threads!");
    }
@@ -45,7 +49,7 @@ GameWindow::GameWindow(){
       throw std::runtime_error("Unable to create X window");
    }
    XSelectInput(disp, window, StructureNotifyMask | PointerMotionMask |
-                ButtonPressMask | KeyPressMask | KeyReleaseMask | FocusChangeMask);
+                ButtonPressMask | ButtonReleaseMask | KeyPressMask | KeyReleaseMask | FocusChangeMask);
    gc = XCreateGC(disp, window, 0, nullptr);
    image = XCreateImage(disp, DefaultVisual(disp, screen), DefaultDepth(disp, screen),
                         ZPixmap, 0, nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 32, 0);
@@ -165,6 +169,14 @@ void GameWindow::initGL(){
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
     glFrontFace(GL_CW);
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    if (!ImGui_ImplOpenGL3_Init("#version 330 core")) {
+      ImGui::DestroyContext();
+      throw std::runtime_error("Unable to initialize ImGui OpenGL backend");
+    }
+    ui_last_frame = std::chrono::steady_clock::now();
     gl_thread = std::this_thread::get_id();
   } catch (...) {
     if (eglGetCurrentContext() == gl_context && gl_context != EGL_NO_CONTEXT) {
@@ -194,6 +206,43 @@ void GameWindow::bindFramebuffer(){
 
 void GameWindow::present(){
   if (!isGLContextCurrent()) throw std::runtime_error("OpenGL context is not current on this thread");
+  ImGuiIO &io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(SCREEN_WIDTH, SCREEN_HEIGHT);
+  const auto now = std::chrono::steady_clock::now();
+  io.DeltaTime = std::chrono::duration<float>(now - ui_last_frame).count();
+  if (io.DeltaTime <= 0.0f) io.DeltaTime = 1.0f / 60.0f;
+  ui_last_frame = now;
+  {
+    std::lock_guard lock(ui_mutex);
+    for (const auto &event : ui_events) {
+      if (event.type == MotionNotify) io.AddMousePosEvent(event.x, event.y);
+      else if (event.type == FocusOut) io.AddFocusEvent(false);
+      else if (event.type == FocusIn) io.AddFocusEvent(true);
+      else {
+        io.AddMousePosEvent(event.x, event.y);
+        io.AddMouseButtonEvent(event.button, event.down);
+      }
+    }
+    ui_events.clear();
+  }
+
+  ImGui_ImplOpenGL3_NewFrame();
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(300, 100), ImGuiCond_FirstUseEver);
+  ImGui::Begin("Settings");
+
+  const ImVec2 ui_pos = ImGui::GetWindowPos();
+  const ImVec2 ui_size = ImGui::GetWindowSize();
+  ui_left.store(ui_pos.x); ui_top.store(ui_pos.y);
+  ui_right.store(ui_pos.x + ui_size.x); ui_bottom.store(ui_pos.y + ui_size.y);
+
+  int speed = tick_speed.load();
+  if (ImGui::SliderInt("Ticks per second", &speed, 0, 100)) tick_speed.store(speed);
+  ImGui::End();
+  ImGui::Render();
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
   glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
   glReadBuffer(GL_COLOR_ATTACHMENT0);
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -221,6 +270,8 @@ void GameWindow::shutdownGL(){
   if (gl_context == EGL_NO_CONTEXT) return;
   if (gl_thread != std::this_thread::get_id() || !isGLContextCurrent())
     throw std::runtime_error("EGL context must be current on its owning thread");
+  ImGui_ImplOpenGL3_Shutdown();
+  ImGui::DestroyContext();
   glDeleteRenderbuffers(1, &depth_buffer);
   glDeleteTextures(1, &color_buffer);
   glDeleteFramebuffers(1, &framebuffer);
@@ -302,7 +353,36 @@ void GameWindow::join(){
 
     if (e.type == FocusOut && e.xfocus.mode != NotifyGrab && e.xfocus.mode != NotifyUngrab) {
       focused = false;
+      ui_dragging = false;
       releaseInput();
+    }
+
+    if (e.type == ButtonPress && e.xbutton.button == Button1 &&
+        e.xbutton.x >= ui_left.load() && e.xbutton.x < ui_right.load() &&
+        e.xbutton.y >= ui_top.load() && e.xbutton.y < ui_bottom.load()) {
+      if (focused) {
+        focused = false;
+        mouse.resetAbsolutePosition();
+        releaseInput();
+      }
+      ui_dragging = true;
+    }
+
+    if ((e.type == MotionNotify || e.type == ButtonPress || e.type == ButtonRelease) && !focused) {
+      std::lock_guard lock(ui_mutex);
+      if (e.type == MotionNotify)
+        ui_events.push_back({MotionNotify, static_cast<float>(e.xmotion.x), static_cast<float>(e.xmotion.y), 0, false});
+      else if (ui_dragging && e.xbutton.button == Button1)
+        ui_events.push_back({e.type, static_cast<float>(e.xbutton.x), static_cast<float>(e.xbutton.y), e.xbutton.button == Button1 ? 0 : 1, e.type == ButtonPress});
+    }
+    if ((e.type == FocusIn || e.type == FocusOut) && e.xfocus.mode != NotifyGrab && e.xfocus.mode != NotifyUngrab) {
+      std::lock_guard lock(ui_mutex);
+      ui_events.push_back({e.type, 0, 0, 0, false});
+    }
+
+    if (ui_dragging && (e.type == ButtonPress || e.type == ButtonRelease || e.type == MotionNotify)) {
+      if (e.type == ButtonRelease && e.xbutton.button == Button1) ui_dragging = false;
+      continue;
     }
 
     mouse.handleEvent(e, focused);
@@ -332,7 +412,7 @@ void GameWindow::join(){
     }
 
     if (e.type == KeyPress ) {
-      if (valid_keys.test(e.xkey.keycode)) {
+      if (focused && valid_keys.test(e.xkey.keycode)) {
         std::lock_guard lock(pressed_keys_mutex);
         held_keys.set(e.xkey.keycode);
       }

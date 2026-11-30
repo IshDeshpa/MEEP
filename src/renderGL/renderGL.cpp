@@ -29,9 +29,12 @@ void renderTick(std::stop_token stop_token, GameWindow &window,
   while (!stop_token.stop_requested()) {
     const auto start = Clock::now();
     window.bindFramebuffer();
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+
+    glClearColor(25/255.0f, 25/255.0f, 25/255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
     renderer.render(world, world_mutex);
+
     window.present();
     render_tick.incAndWait(start);
   }

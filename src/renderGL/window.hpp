@@ -6,6 +6,8 @@
 #include "mouse/mouse.hpp"
 #include <X11/Xutil.h>
 #include <bitset>
+#include <atomic>
+#include <chrono>
 #include <mutex>
 #include <thread>
 #include <unordered_set>
@@ -32,6 +34,7 @@ public:
   void join();
   MouseInput::Movement consumeMouseMove();
   std::pair<bool, bool> consumeMouseClicks();
+  int tickSpeed() const { return tick_speed.load(); }
 
 private:
   GameWindow();
@@ -56,6 +59,13 @@ private:
   MouseInput mouse;
   bool focused = false;
   bool detectable_repeat = false;
+  struct UIEvent { int type; float x; float y; int button; bool down; };
+  std::mutex ui_mutex;
+  std::vector<UIEvent> ui_events;
+  std::atomic<float> ui_left{10}, ui_top{10}, ui_right{310}, ui_bottom{110};
+  bool ui_dragging = false;
+  std::atomic<int> tick_speed{1};
+  std::chrono::steady_clock::time_point ui_last_frame;
 
   std::mutex pressed_keys_mutex;
   std::bitset<256> held_keys;

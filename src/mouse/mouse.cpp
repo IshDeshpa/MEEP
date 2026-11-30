@@ -49,9 +49,9 @@ void MouseInput::onGrab(){
 void MouseInput::onRelease(){
 #if MEEP_MOUSE_MODE == 1
   wsl_pointer_sources.clear();
+#endif
   std::lock_guard lock(mouse_move_mutex);
   pending_mouse_move = {0, 0};
-#endif
 }
 
 void MouseInput::resetAbsolutePosition(){
