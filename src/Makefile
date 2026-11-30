@@ -25,6 +25,11 @@ DEBUG_FLAGS_1 := MEEP_DEBUG
 DEBUG_FLAGS_2 := $(DEBUG_FLAGS_1) MEEP_DEBUG_RENDER_TRACE
 
 DEBUG    ?= 0
+FEATURES ?=
+empty :=
+space := $(empty) $(empty)
+comma := ,
+FEATURE_FLAGS := $(addprefix -DMEEP_FEATURE_,$(subst $(comma),$(space),$(FEATURES)))
 MOUSE_MODE ?= 0
 ifneq ($(words $(MOUSE_MODE)),1)
 $(error MOUSE_MODE must be 0 (X11), 1 (WSL), or 2 (Xpra))
@@ -39,6 +44,7 @@ endif
 DEBUG_FLAGS := $(DEBUG_FLAGS_$(DEBUG))
 
 DEFINES  := -DGLM_ENABLE_EXPERIMENTAL -DMEEP_SRC_DIR='"$(CURDIR)"'
+DEFINES += $(FEATURE_FLAGS)
 # tick.hpp uses #ifdef, so MEEP_DEBUG must be absent at DEBUG=0.
 DEFINES += $(addprefix -D,$(addsuffix =1,$(DEBUG_FLAGS)))
 DEFINES += -DMEEP_MOUSE_MODE=$(MOUSE_MODE)
@@ -324,6 +330,7 @@ help:
 	@echo '  ARGS="..."          arguments passed to run and run-<test-name>'
 	@echo "  RUNNER=$(RUNNER)  valgrind | compute-sanitizer | ncu | nsys | gdb | address | thread"
 	@echo "  DEBUG=$(DEBUG)            available levels: $(DEBUG_LEVELS)"
+	@echo "  FEATURES=$(FEATURES)    comma-separated feature names (e.g. FOO,BAR)"
 	@echo "  MOUSE_MODE=$(MOUSE_MODE)        0: X11, 1: WSL, 2: Xpra"
 	@echo "  RENDERER=$(RENDERER)       CUDA | GL (selects render/ or renderGL/)"
 	@echo "  GL_CFLAGS=$(GL_CFLAGS) GL_LIBS=$(GL_LIBS) (override OpenGL flags for RENDERER=GL)"
