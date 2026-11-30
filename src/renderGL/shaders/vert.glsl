@@ -6,14 +6,18 @@ layout(location = 2) in ivec3 aInstancePosition;
 layout(location = 3) in uvec4 aInstanceColor;
 layout(location = 4) in uint aInstanceFacemask;
 
+#ifdef MEEP_FEATURE_LIGHTING
 uniform vec3 uLightLoc;
+#endif
 uniform mat4 uVP;
 
 precision mediump float;
 
 flat out uvec4 vColor;
 flat out uint vFacemask;
+#ifdef MEEP_FEATURE_LIGHTING
 flat out vec3 vLightDir;
+#endif
 
 flat out vec3 vNormal;
 
@@ -27,6 +31,8 @@ void main () {
 
   vNormal = aNormal;
 
+#ifdef MEEP_FEATURE_LIGHTING
   vec3 faceCenter = vec3(aInstancePosition) + 0.5 * aNormal;
   vLightDir = uLightLoc - faceCenter;
+#endif
 }

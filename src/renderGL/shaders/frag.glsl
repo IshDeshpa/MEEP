@@ -3,17 +3,20 @@
 flat in uvec4 vColor;
 flat in uint vFacemask;
 flat in vec3 vNormal;
+#ifdef MEEP_FEATURE_LIGHTING
 flat in vec3 vLightDir;
-
 uniform float uLightAmbient;
 uniform float uLightIntensity;
+#endif
 
 out vec4 fragColor;
 
 void main()
 {
+#ifdef MEEP_FEATURE_TRANSPARENCY
     if (vColor.a == 0u)
         discard;
+#endif
 
 #ifdef MEEP_FEATURE_FACEMASK
     uint faceIndex;
@@ -28,8 +31,14 @@ void main()
         discard;
 #endif
 
+    vec4 fragColorRaw = vec4(vColor)/255.0;
+#ifdef MEEP_FEATURE_LIGHTING
     float diffuse = max(dot(vNormal, normalize(vLightDir)), 0.0);
     float brightness = uLightAmbient + uLightIntensity * diffuse;
-    vec4 fragColorRaw = vec4(vColor)/255.0;
-    fragColor = vec4(fragColorRaw.rgb * brightness, fragColorRaw.a);
+    fragColorRaw.rgb *= brightness;
+#endif
+#ifndef MEEP_FEATURE_TRANSPARENCY
+    fragColorRaw.a = 1.0;
+#endif
+    fragColor = fragColorRaw;
 }

@@ -25,13 +25,15 @@ DEBUG_FLAGS_1 := MEEP_DEBUG
 DEBUG_FLAGS_2 := $(DEBUG_FLAGS_1) MEEP_DEBUG_RENDER_TRACE
 
 DEBUG    ?= 0
-FEATURES ?=
+
+FEATURES ?= LIGHTING,TRANSPARENCY,FACEMASK
 empty :=
 space := $(empty) $(empty)
 comma := ,
 hash := \#
 FEATURE_FLAGS := $(addprefix -DMEEP_FEATURE_,$(subst $(comma),$(space),$(FEATURES)))
 SHADER_DEFINES := $(foreach feature,$(subst $(comma),$(space),$(FEATURES)),$(hash)define MEEP_FEATURE_$(feature) 1\n)
+
 MOUSE_MODE ?= 0
 ifneq ($(words $(MOUSE_MODE)),1)
 $(error MOUSE_MODE must be 0 (X11), 1 (WSL), or 2 (Xpra))
