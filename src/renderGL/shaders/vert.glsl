@@ -1,16 +1,21 @@
 #version 330 core
 
 layout(location = 0) in vec3 aCubePosition;
-layout(location = 1) in ivec3 aInstancePosition;
-layout(location = 2) in uvec4 aInstanceColor;
-layout(location = 3) in uint aInstanceFacemask;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in ivec3 aInstancePosition;
+layout(location = 3) in uvec4 aInstanceColor;
+layout(location = 4) in uint aInstanceFacemask;
 
+uniform vec3 uLightLoc;
 uniform mat4 uVP;
 
 precision mediump float;
 
-flat out uvec4 vColor; // interpolates based on pixel being processed
-flat out uint vFacemask; // does not interpolate
+flat out uvec4 vColor;
+flat out uint vFacemask;
+flat out vec3 vLightDir;
+
+flat out vec3 vNormal;
 
 void main () {
   vec3 worldPosition = aCubePosition + aInstancePosition;
@@ -19,4 +24,9 @@ void main () {
   
   vColor = aInstanceColor;
   vFacemask = aInstanceFacemask;
+
+  vNormal = aNormal;
+
+  vec3 faceCenter = vec3(aInstancePosition) + 0.5 * aNormal;
+  vLightDir = uLightLoc - faceCenter;
 }

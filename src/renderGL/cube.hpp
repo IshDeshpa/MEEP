@@ -5,7 +5,8 @@
 #include "state/state.hpp"
 
 namespace Cube {
-// Eight shared xyz vertices; two triangles per face, in Direction order.
+// Four vertices per face, each containing xyz position followed by xyz normal.
+// Faces are in Direction order, with two triangles per face.
 extern const std::vector<float> vertices;
 extern const std::vector<std::uint32_t> indices;
 }

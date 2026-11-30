@@ -66,21 +66,31 @@ void RendererGL::render(WorldState &ws, std::mutex &world_mutex){
 
   // give the shader VP
   glUniformMatrix4fv(vp_location, 1, GL_FALSE, glm::value_ptr(vp));
+  
+  glm::vec3 light_loc = this->ls.loc;
+  GLint light_loc_location = glGetUniformLocation(program, "uLightLoc");
+  GLint light_ambient_location = glGetUniformLocation(program, "uLightAmbient");
+  GLint light_intensity_location = glGetUniformLocation(program, "uLightIntensity");
+
+  // give the fragment shader light info
+  glUniform3fv(light_loc_location, 1, glm::value_ptr(light_loc));
+  glUniform1f(light_ambient_location, this->ls.ambient);
+  glUniform1f(light_intensity_location, this->ls.intensity);
 
   glBindVertexArray(cube.vao);
 
   // just a little helper
-  auto bindInstances = [](GLuint buffer) {
+  auto bind_instances = [](GLuint buffer) {
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    glVertexAttribIPointer(1, 3, GL_INT, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, coord)));
-    glVertexAttribIPointer(2, 4, GL_UNSIGNED_BYTE, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, color)));
-    glVertexAttribIPointer(3, 1, GL_UNSIGNED_BYTE, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, facemask)));
+    glVertexAttribIPointer(2, 3, GL_INT, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, coord)));
+    glVertexAttribIPointer(3, 4, GL_UNSIGNED_BYTE, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, color)));
+    glVertexAttribIPointer(4, 1, GL_UNSIGNED_BYTE, sizeof(CellInstance), reinterpret_cast<void *>(offsetof(CellInstance, facemask)));
   };
 
   glEnable(GL_DEPTH_TEST);
   glDepthMask(GL_TRUE);
   glDisable(GL_BLEND);
-  bindInstances(opaque_instances->buffer());
+  bind_instances(opaque_instances->buffer());
   glDrawElementsInstanced(
       GL_TRIANGLES,
       Cube::indices.size(),
@@ -92,7 +102,7 @@ void RendererGL::render(WorldState &ws, std::mutex &world_mutex){
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   glDepthMask(GL_FALSE);
-  bindInstances(transparent_instances_sorted->buffer());
+  bind_instances(transparent_instances_sorted->buffer());
   glDrawElementsInstanced(GL_TRIANGLES, Cube::indices.size(), GL_UNSIGNED_INT,
                           nullptr, transparent_instances_sorted->size());
   glDepthMask(GL_TRUE);
@@ -199,46 +209,52 @@ RendererGL::RendererGL() : cube(Cube::vertices, Cube::indices){
     3,
     GL_FLOAT,
     GL_FALSE,
-    3 * sizeof(float),
+    6 * sizeof(float),
     nullptr
   );
   glEnableVertexAttribArray(0);
   glVertexAttribDivisor(0, 0);
 
+  // Face normals in the shared cube mesh.
+  glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float),
+                        reinterpret_cast<void *>(3 * sizeof(float)));
+  glEnableVertexAttribArray(1);
+  glVertexAttribDivisor(1, 0);
+
   glBindBuffer(GL_ARRAY_BUFFER, this->opaque_instances->buffer());
 
   // Positions in the instance buffer
   glVertexAttribIPointer(
-    1,
+    2,
     3,
     GL_INT,
     sizeof(CellInstance),
     reinterpret_cast<void *>(offsetof(CellInstance, coord))
   );
-  glEnableVertexAttribArray(1);
-  glVertexAttribDivisor(1, 1);
+  glEnableVertexAttribArray(2);
+  glVertexAttribDivisor(2, 1);
 
   // Colors in the instance buffer
   glVertexAttribIPointer(
-    2,
+    3,
     4,
     GL_UNSIGNED_BYTE,
     sizeof(CellInstance),
     reinterpret_cast<void *>(offsetof(CellInstance, color))
   );
-  glEnableVertexAttribArray(2);
-  glVertexAttribDivisor(2, 1);
+  glEnableVertexAttribArray(3);
+  glVertexAttribDivisor(3, 1);
 
   // Facemask in the instance buffer
   glVertexAttribIPointer(
-    3,
+    4,
     1,
     GL_UNSIGNED_BYTE,
     sizeof(CellInstance),
     reinterpret_cast<void *>(offsetof(CellInstance, facemask))
   );
-  glEnableVertexAttribArray(3);
-  glVertexAttribDivisor(3, 1);
+  glEnableVertexAttribArray(4);
+  glVertexAttribDivisor(4, 1);
 
   glBindVertexArray(0);
   glBindBuffer(GL_ARRAY_BUFFER, 0);

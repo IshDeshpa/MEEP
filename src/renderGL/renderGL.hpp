@@ -1,9 +1,11 @@
 #pragma once
 
+#include "config.hpp"
 #include "extra/device_resources.hpp"
 #include "state/state.hpp"
 #include "state/visual.hpp"
 #include <glm/ext/matrix_float4x4.hpp>
+#include <glm/ext/vector_float3.hpp>
 #include <memory>
 #include <mutex>
 #include <stop_token>
@@ -56,6 +58,12 @@ DeviceVectorPtr<T> makeDeviceVector(std::size_t cap, cudaStream_t stream){
   return std::make_unique<DeviceVector<T>>(cap, stream);
 }
 
+struct LightSource {
+  float ambient;
+  float intensity;
+  glm::vec3 loc;
+};
+
 class RendererGL{
 public:
   void render(WorldState &w, std::mutex &world_mutex);
@@ -87,5 +95,11 @@ private:
   GLuint program = 0;
   DeviceVectorPtr<CellInstance> opaque_instances;
   DeviceVectorPtr<CellInstance> transparent_instances_sorted;
+
+  LightSource ls{
+    LIGHT_SOURCE_AMBIENT,
+    LIGHT_SOURCE_INTENSITY,
+    LIGHT_SOURCE_POS
+  };
 };
 
