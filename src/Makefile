@@ -4,6 +4,16 @@ OBJ_DIR  := build
 PYTHON   ?= python3
 # Shared by normal/debug builds; this is generated data, not an object file.
 ALPHA_LUT := build/lut_alpha.bin
+# Optional generator switches: --age --prob --sym
+FLAGS := $(if $(filter age,$(MAKECMDGOALS)),--age) \
+         $(if $(filter prob,$(MAKECMDGOALS)),--prob) \
+         $(if $(filter sym,$(MAKECMDGOALS)),--sym)
+
+LUT_AGE := $(if $(filter --age,$(FLAGS)),1,0)
+LUT_PROB := $(if $(filter --prob,$(FLAGS)),1,0)
+LUT_SYM := $(if $(filter --sym,$(FLAGS)),1,0)
+
+LUT_OUTPUT := build/lut_a$(LUT_AGE)_p$(LUT_PROB)_s$(LUT_SYM).bin
 # subfolders whose sources are compiled in; includes are relative to src/
 # (e.g. #include "render/camera.h")
 MODULES  := render state extra window tick
@@ -193,7 +203,9 @@ $(OBJ_DIR)/debug.flags: force-main-mode
 
 $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS): $(OBJ_DIR)/debug.flags
 
-lut: $(ALPHA_LUT)
+lut: state/lut_gen.py
+	@mkdir -p $(dir $(LUT_OUTPUT))
+	$(PYTHON) $< "$(LUT_OUTPUT)" $(FLAGS)
 
 alpha-lut: $(ALPHA_LUT)
 
@@ -259,7 +271,7 @@ help:
 	@echo "Targets:"
 	@echo "  all                 build $(TARGET) (default)"
 	@echo "  run                 build and run $(TARGET) with the alpha LUT (ARGS can override --lut)"
-	@echo "  lut                 generate/update the alpha LUT"
+	@echo "  lut                 generate LUT; FLAGS="--age --prob --sym" selects features"
 	@echo "  alpha-lut           generate/update $(ALPHA_LUT) from the alpha rules (no CUDA needed)"
 	@echo "  gen_world           generate a world with ARGS='ELEMENT [OUTPUT]' or '--json INPUT [OUTPUT]'"
 	@echo "  test-mouse          run host mouse input/default checks (no CUDA or display needed)"
@@ -311,4 +323,7 @@ clean:
 # Preserve compiled intermediates, but let missing runtime data be regenerated.
 .SECONDARY: $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS) $(TEST_CPP_TARGETS) $(TEST_CU_TARGETS)
 
-.PHONY: all run lut alpha-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean
+.PHONY: all run lut age prob sym alpha-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean 
+
+age prob sym:
+	@:

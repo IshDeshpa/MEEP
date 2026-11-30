@@ -2,7 +2,7 @@
 
 #include "extra/cuda_compat.hpp"
 #include "config.hpp"
-
+#include <cstddef>
 #include <cstdint>
 
 // Four material IDs, ordered top-left, top-right, bottom-left, bottom-right.

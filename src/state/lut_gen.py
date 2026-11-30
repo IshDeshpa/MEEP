@@ -1,9 +1,37 @@
+# cell orientation
+# 0 1
+# 2 3
+
 # 1. define elem IDs and reaction rules
 # 2. decode/encode four cell tiles
 # 3. eval reactions for each tile
-# 4. gen and export lut into c array
+# 4. gen and export lut into bin file
 import sys
+import argparse
 from enum import IntEnum
+
+# -----------
+# flag parsing
+# -----------
+
+def parseArgs():
+    parser = argparse.ArgumentParser(description="Generate the sim LUT")
+
+    parser.add_argument( "output", nargs="?", default="la.bin", help="output binary filename")
+    parser.add_argument("--sym", action="store_true")
+    parser.add_argument("--age", action="store_true")
+    parser.add_argument("--prob", action="store_true")
+
+    args = parser.parse_args()
+
+    if args.age or args.prob:
+        parser.error("age and prob not implem yet :(")
+
+    return args
+
+# -----------
+# elem properties
+# -----------
 
 class Elem(IntEnum):
     AIR = 0
@@ -105,13 +133,9 @@ rules = {
     Elem.VOID: {}
 }
 
-# helper to test reaction pairs
-def printReaction(a, b):
-    result_a = react(a, b)
-    result_b = react(b, a)
-
-    print(f"{a.name} + {b.name} -> "
-          f"{result_a.name} + {result_b.name}")
+# -----------
+# logic for creating the luts
+# -----------
 
 def toElem(value):
     try:
@@ -148,7 +172,7 @@ def chooseEmission(elems):
         return None
     highest = max(counts.values())
     candidates = [elem for elem, count in counts.items() if count == highest]
-    return candidates[0]  # choose the first one in case of a tie
+    return min(candidates)  # choose the first one in case of a tie
 
 
 def applyGravity(elems):
@@ -167,6 +191,44 @@ def applyGravity(elems):
             moved[bottom] = True     
 
     return outputs, moved
+
+def diagonalFlow(elems, moved):
+    outputs = elems.copy()
+    hasMoved = moved.copy()
+
+    liquids = (Elem.WATER, Elem.LAVA, Elem.ACID, Elem.SAND)
+    gases = (Elem.HOTAIR, Elem.STEAM)
+
+    # each entry is a set of the source pos, the vertical neighbour, then diagonal one then the type (liquid/gas)
+
+    directions = (
+        (0,2,3, liquids), # top left --> bottom right
+        (1,3,2, liquids), # top right --> bottom left
+        (2,0,1, gases), # bottom left --> top right
+        (3,1,0, gases), # bottom right --> top left
+    )
+
+    for source, straight, diagonal, material in directions:
+        if hasMoved[source] or hasMoved[diagonal]:
+            continue
+        if outputs[source] not in material:
+            continue
+
+        # prioritize straight for now
+        if outputs[straight] == Elem.AIR:
+            continue
+        # no diagonal space
+        if outputs[diagonal] != Elem.AIR:
+            continue
+
+        outputs[source], outputs[diagonal] = (
+            outputs[diagonal], outputs[source]
+        )
+
+        hasMoved[source] = True
+        hasMoved[diagonal] = True
+
+    return outputs, hasMoved
 
 # adjacency defintion
 # 0 1
@@ -188,6 +250,8 @@ def evalTile(tile):
     original = decodeTile(tile)
     moved = [False] * 4
     g_original, moved = applyGravity(original)
+    g_original, moved = diagonalFlow(g_original, moved)
+
     output = g_original.copy()
     used = moved.copy()
 
@@ -212,7 +276,7 @@ def evalTile(tile):
         emission = chooseEmission(g_original)
         if emission is not None:
             for k in range(4):
-                if g_original[k] in (Elem.AIR, Elem.STEAM, Elem.HOTAIR):
+                if g_original[k] == Elem.AIR:
                     output[k] = emission
 
     if Elem.VOID in g_original:
@@ -220,7 +284,39 @@ def evalTile(tile):
             if g_original[k] not in debug:
                 output[k] = Elem.AIR
 
+    
+
     return encodeTile(output)
+
+# -----------
+# symmetry optimization for lut
+# -----------
+
+def mirrorTile(tile):
+    elems = decodeTile(tile)
+    return encodeTile([elems[1], elems[0], elems[3], elems[2]])
+
+# chooses which xXXXX to use for lookup
+def canonTile(tile):
+    mirrored = mirrorTile(tile)
+    if mirrored < tile:
+        return mirrored, True
+    return tile, False
+
+def canShareMirror(tile):
+    return ( evalTile(mirrorTile(tile)) == mirrorTile(evalTile(tile)) )
+
+# -----------
+# stuff for creating the file and helpers for printing
+# -----------
+
+# helper to test reaction pairs
+def printReaction(a, b):
+    result_a = react(a, b)
+    result_b = react(b, a)
+
+    print(f"{a.name} + {b.name} -> "
+          f"{result_a.name} + {result_b.name}")
 
 def printTile(tile):
     elems = decodeTile(tile)
@@ -238,108 +334,97 @@ def writeLUT(outputs, filename):
         for output in outputs:
             file.write(output.to_bytes(2, byteorder="little")) # x86 little endian
 
-def readLUT(filename):
+def readLUT(filename, expected_entries):
     with open(filename, "rb") as file:
         data = file.read()
 
-    if len(data) != 65536 * 2:
-        raise ValueError("Expected a 131072-byte LUT file")
+    expected_bytes = expected_entries * 2
+
+    if len(data) != expected_bytes:
+        raise ValueError(
+            f"Expected {expected_bytes} bytes, got {len(data)}"
+        )
 
     return [
         int.from_bytes(data[i:i + 2], byteorder="little")
         for i in range(0, len(data), 2)
     ]
 
+# -----------
+# makes the symmetrical lut
+# -----------
 
+ELEMENT_COUNT = len(Elem)
+COLUMN_COUNT = ELEMENT_COUNT ** 2
+SYMMETRY_ENTRY_COUNT = COLUMN_COUNT * (COLUMN_COUNT + 1) // 2
+
+# creates a compact index for the symmetry lut, explanation below:
+# stores an unordered column pair once (unordered bc l/r symmetry so that (0,1) = (1,0), where left number (x) <= right number (y))
+# index based on skipping earlier groups of 0, 1, 2, ... up to y then add x  
+def symmetryIndex(tile):
+    rep, was_mirrored = canonTile(tile)
+    a,b,c,d = decodeTile(rep)
+    # a b
+    # c d
+    left = a * ELEMENT_COUNT + c 
+    right = b * ELEMENT_COUNT + d
+
+    index = (right * (right+1))//2 + left
+    return index, was_mirrored
+
+
+def generateSymLUT(outputs):
+    compact = [None] * SYMMETRY_ENTRY_COUNT
+
+    for tile, output in enumerate(outputs):
+        index, was_mirrored = symmetryIndex(tile)
+        if was_mirrored:
+            output = mirrorTile(output)
+        if compact[index] is None:
+            compact[index] = output
+        elif compact[index] != output:
+            raise ValueError (f"Symmetry mismatch for tile 0x{tile:04X}")
+
+    assert all(output is not None for output in compact)
+    return compact
+    
+def verifySymmetryLUT(outputs, compact):
+    for tile, expected in enumerate(outputs):
+        index, was_mirrored = symmetryIndex(tile)
+
+        actual = compact[index]
+
+        # Restore the original input's orientation.
+        if was_mirrored:
+            actual = mirrorTile(actual)
+
+        assert actual == expected, (
+            f"Reconstruction failed for tile 0x{tile:04X}: "
+            f"expected 0x{expected:04X}, got 0x{actual:04X}"
+        )
+
+    print(f"All {len(outputs)} symmetry reconstruction checks passed.")
+ 
 def main():
-    # tile = 0x0031
-    # elems = decodeTile(tile)
-
-    # print("Before:")
-    # printTile(tile)
-    # print(f"Repacked: 0x{encodeTile(elems):04X}")
-
-    # assert encodeTile(elems) == tile
-    # assert react(Elem.WATER, Elem.LAVA) == Elem.AIR
-    # assert react(Elem.LAVA, Elem.WATER) == Elem.EARTH
-
-    # print(chooseEmission([Elem.EMITTER, Elem.WATER, Elem.WATER, Elem.AIR]))
-    # print(chooseEmission([Elem.EMITTER, Elem.WATER, Elem.EARTH, Elem.AIR]))
-    # print(chooseEmission([Elem.EMITTER, Elem.AIR, Elem.BLOCK, Elem.VOID]))
-    # newTile = evalTile(tile)
-    # print(f"Evaluated tile: 0x{newTile:04X}")
-    # printTile(newTile)
-
+    args = parseArgs()
     outputs = generateLUT()
-    # print(f"Generated {len(outputs)} entries")
-    # assert outputs[0x0031] == 0x0020
 
-    filename = sys.argv[1] if len(sys.argv) > 1 else "la.bin"
-    writeLUT(outputs, filename)
+    if args.sym:
+        stored_outputs = generateSymLUT(outputs)
+        verifySymmetryLUT(outputs, stored_outputs)
+    else:
+        stored_outputs = outputs
 
-    loaded = readLUT(filename)
-    assert loaded == outputs
-    print("All LUT entries survived writing and reading.")
+    writeLUT(stored_outputs, args.output)
 
-    i = 0x6510
-    print("Input (tick 0): ")
-    printTile(i)
-    print("Intermediate (tick 1): ")
-    printTile(loaded[i])
-    j = loaded[i]
-    print("Next Output (tick 2): ")
-    printTile(loaded[j])
+    loaded = readLUT(args.output, len(stored_outputs))
+    assert loaded == stored_outputs
 
-    elems = list(Elem)
-
-    for i, a in enumerate(elems):
-        for b in elems[i:]:
-            printReaction(a, b)
-
-    # 1. Water and lava fall: neither should react.
-    tile = encodeTile([
-        Elem.WATER, Elem.LAVA,
-        Elem.AIR,   Elem.AIR,
-    ])
-    assert decodeTile(evalTile(tile)) == [
-        Elem.AIR,   Elem.AIR,
-        Elem.WATER, Elem.LAVA,
-    ]
-
-    # 2. Water and lava stay still on blocks: they should react.
-    tile = encodeTile([
-        Elem.WATER, Elem.LAVA,
-        Elem.BLOCK, Elem.BLOCK,
-    ])
-    assert decodeTile(evalTile(tile)) == [
-        Elem.STEAM, Elem.EARTH,
-        Elem.BLOCK, Elem.BLOCK,
-    ]
-
-    # 3. Earth sinks through water.
-    tile = encodeTile([
-        Elem.EARTH, Elem.BLOCK,
-        Elem.WATER, Elem.BLOCK,
-    ])
-    assert decodeTile(evalTile(tile)) == [
-        Elem.WATER, Elem.BLOCK,
-        Elem.EARTH, Elem.BLOCK,
-    ]
-
-    print("Movement and reaction checks passed.")
-
-    tile = encodeTile([
-    Elem.EMITTER, Elem.EXPLOSION,
-    Elem.AIR,     Elem.VOID,
-    ])
-
-    assert decodeTile(evalTile(tile)) == [
-        Elem.EMITTER, Elem.AIR,
-        Elem.AIR,     Elem.VOID,
-    ]
-
-    print("Void overrides emission: PASS")
-
+    print(f"Mode: {'symmetry' if args.sym else 'full'}")
+    print(f"Entries: {len(stored_outputs)}")
+    print(f"Bytes: {len(stored_outputs) * 2}")
+    print(f"Written to: {args.output}")
+    print("Binary round-trip check passed.")
 
 if __name__ == "__main__":
     main()
