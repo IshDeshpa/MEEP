@@ -168,6 +168,44 @@ def applyGravity(elems):
 
     return outputs, moved
 
+def diagonalFlow(elems, moved):
+    outputs = elems.copy()
+    hasMoved = moved.copy()
+
+    liquids = (Elem.WATER, Elem.LAVA, Elem.ACID, Elem.SAND)
+    gases = (Elem.HOTAIR, Elem.STEAM)
+
+    # each entry is a set of the source pos, the vertical neighbour, then diagonal one then the type (liquid/gas)
+
+    directions = (
+        (0,2,3, liquids), # top left --> bottom right
+        (1,3,2, liquids), # top right --> bottom left
+        (2,0,1, gases), # bottom left --> top right
+        (3,1,0, gases), # bottom right --> top left
+    )
+
+    for source, straight, diagonal, material in directions:
+        if hasMoved[source] or hasMoved[diagonal]:
+            continue
+        if outputs[source] not in material:
+            continue
+
+        # prioritize straight for now
+        if outputs[straight] == Elem.AIR:
+            continue
+        # no diagonal space
+        if outputs[diagonal] != Elem.AIR:
+            continue
+
+        outputs[source], outputs[diagonal] = (
+            outputs[diagonal], outputs[source]
+        )
+
+        hasMoved[source] = True
+        hasMoved[diagonal] = True
+
+    return outputs, hasMoved
+
 # adjacency defintion
 # 0 1
 # 2 3
@@ -188,6 +226,8 @@ def evalTile(tile):
     original = decodeTile(tile)
     moved = [False] * 4
     g_original, moved = applyGravity(original)
+    g_original, moved = diagonalFlow(g_original, moved)
+
     output = g_original.copy()
     used = moved.copy()
 
