@@ -165,9 +165,18 @@ lifecycles = {
 CELL_AGE_BITS = 4
 MAX_CELL_AGE = (1 << CELL_AGE_BITS) - 1 # 15
 
+# -----------
+# probability 
+# -----------
 
+# these are chances for choosing A while the remaining prob would choose B
+PROBABILITY_BITS = 2
 
+# Thresholds out of 8: 1/8, 2/8, 4/8, 6/8.
+PROBABILITY_SCALE = 8
+PROBABILITY_THRESHOLDS = (1, 2, 4, 6)
 
+assert len(PROBABILITY_THRESHOLDS) == (1 << PROBABILITY_BITS)
 
 # -----------
 # logic for creating the luts
@@ -211,11 +220,14 @@ def chooseEmission(elems):
     return min(candidates)  # choose the first one in case of a tie
 
 
-def applyGravity(elems, origins=None):
+def applyGravity(elems, origins=None, moved=None):
     outputs = elems.copy()
-    moved = [False] * len(elems)
+    moved = [False] * len(elems) if moved is None else moved.copy()
 
     for top, bottom in ((0, 2), (1, 3)):
+        if moved[top] or moved[bottom]:
+            continue
+
         top_p = properties.get(outputs[top], reserved_properties)
         bot_p = properties.get(outputs[bottom], reserved_properties)
 
@@ -280,6 +292,42 @@ def diagonalFlow(elems, moved, origins=None):
 
     return outputs, hasMoved
 
+def horizontalFlow(elems, origins=None):
+    outputs = elems.copy()
+    moved = [False] * len(elems)
+
+    gases = (Elem.HOTAIR, Elem.STEAM)
+
+    for left, right in ((0, 1), (2, 3)):
+        gas_on_left = (
+            outputs[left] in gases
+            and outputs[right] == Elem.AIR
+        )
+
+        gas_on_right = (
+            outputs[right] in gases
+            and outputs[left] == Elem.AIR
+        )
+
+        if not (gas_on_left or gas_on_right):
+            continue
+
+        outputs[left], outputs[right] = (
+            outputs[right], outputs[left]
+        )
+
+        # Age follows the moved cells.
+        if origins is not None:
+            origins[left], origins[right] = (
+                origins[right], origins[left]
+            )
+
+        moved[left] = True
+        moved[right] = True
+
+    return outputs, moved
+
+
 # adjacency defintion
 # 0 1
 # 2 3
@@ -296,13 +344,19 @@ neighbours = (
     (1,2)
 )
 
-def evalTile(tile, with_age=False):
+def evalTile(tile, with_age=False, drift=False):
     original = decodeTile(tile)
 
     # track original pos of the original input
     origins = list(range(len(original)))
 
-    g_original, moved = applyGravity(original, origins)
+    current = original.copy()
+    moved = [False] * len(original)
+
+    if drift:
+        current, moved = horizontalFlow(current, origins)
+
+    g_original, moved = applyGravity(current, origins, moved)
     g_original, moved = diagonalFlow(g_original, moved, origins)
 
     output = g_original.copy()
@@ -482,8 +536,9 @@ def writeLifecycle(filename):
     print(f"Lifecycle table: {filename}")
     print(f"Lifecycle bytes: {len(data)}")
 
+
 # -----------
-# stuff for creating the file and helpers for printing
+# stuff for creating the file and helpers for testing
 # -----------
 
 # helper to test reaction pairs
@@ -493,6 +548,17 @@ def printReaction(a, b):
 
     print(f"{a.name} + {b.name} -> "
           f"{result_a.name} + {result_b.name}")
+
+def chooseOutcome(probability_code, roll):
+    if not 0 <= probability_code < len(PROBABILITY_THRESHOLDS):
+        raise ValueError("Invalid probability code")
+
+    if not 0 <= roll < PROBABILITY_SCALE:
+        raise ValueError("Roll must be from 0 through 7")
+
+    threshold = PROBABILITY_THRESHOLDS[probability_code]
+
+    return 0 if roll < threshold else 1
 
 def printTile(tile):
     elems = decodeTile(tile)
@@ -532,6 +598,7 @@ def readLUT(filename, expected_entries, entry_bytes=2):
         int.from_bytes(data[i:i + entry_bytes], byteorder="little")
         for i in range(0, len(data), entry_bytes)
     ]
+
 # -----------
 # makes the symmetrical lut
 # -----------
@@ -588,7 +655,34 @@ def verifySymmetryLUT(outputs, compact, with_age=False):
         )
 
     print(f"All {len(outputs)} symmetry reconstruction checks passed.")
- 
+
+# -----------
+# probababababability
+# -----------
+
+def generateProbabilityLUT(with_age=False):
+    entries = []
+
+    for tile in range(0x10000):
+        if with_age:
+            normal, normal_origins = evalTile(
+                tile, with_age=True, drift=False
+            )
+            drifted, drift_origins = evalTile(
+                tile, with_age=True, drift=True
+            )
+
+            normal = packAgeEntry(normal, normal_origins)
+            drifted = packAgeEntry(drifted, drift_origins)
+        else:
+            normal = evalTile(tile, drift=False)
+            drifted = evalTile(tile, drift=True)
+
+        # Code 11: 75% normal, 25% drift.
+        entries.append((normal, drifted, 0b11))
+
+    return entries
+
 def main():
     args = parseArgs()
     outputs = generateLUT(with_age=args.age)
@@ -653,6 +747,77 @@ def main():
         ))
 
     print(f"\nOrigins: {origins}")
+
+    for code in range(len(PROBABILITY_THRESHOLDS)):
+        choices = [
+            chooseOutcome(code, roll)
+            for roll in range(PROBABILITY_SCALE)
+        ]
+
+        print(
+            f"Code {code:02b}: "
+            f"A={choices.count(0)}/8, "
+            f"B={choices.count(1)}/8"
+        )
+
+    elems = [
+    Elem.HOTAIR, Elem.AIR,
+    Elem.BLOCK,  Elem.BLOCK,
+    ]
+    origins = list(range(len(elems)))
+
+    result, moved = horizontalFlow(elems, origins)
+
+    assert result == [
+        Elem.AIR,   Elem.HOTAIR,
+        Elem.BLOCK, Elem.BLOCK,
+    ]
+    assert origins == [1, 0, 2, 3]
+    assert moved == [True, True, False, False]
+
+    print("Horizontal flow check passed.")
+
+    tile = encodeTile([
+    Elem.HOTAIR, Elem.AIR,
+    Elem.BLOCK,  Elem.BLOCK,
+    ])
+
+    normal, normal_origins = evalTile(tile, with_age=True)
+    drifted, drift_origins = evalTile(
+        tile, with_age=True, drift=True
+    )
+
+    assert decodeTile(normal) == [
+        Elem.HOTAIR, Elem.AIR,
+        Elem.BLOCK,  Elem.BLOCK,
+    ]
+    assert normal_origins == [0, 1, 2, 3]
+
+    print("Normal:", [elem.name for elem in decodeTile(normal)])
+    print("Normal origins:", normal_origins)
+
+    print("Drifted:", [elem.name for elem in decodeTile(drifted)])
+    print("Drift origins:", drift_origins)
+
+    assert decodeTile(drifted) == [
+        Elem.AIR,   Elem.HOTAIR,
+        Elem.BLOCK, Elem.BLOCK,
+    ]
+    assert drift_origins == [1, 0, 2, 3]
+
+    print("Normal and drift outcomes passed.")
+
+    prob_entries = generateProbabilityLUT(with_age=args.age)
+
+    assert len(prob_entries) == 0x10000
+
+    different = sum(
+        normal != drifted
+        for normal, drifted, code in prob_entries
+    )
+
+    print(f"Probability entries: {len(prob_entries)}")
+    print(f"Entries with different outcomes: {different}")
 
 
 if __name__ == "__main__":
