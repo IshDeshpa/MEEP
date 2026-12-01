@@ -1,6 +1,7 @@
 #include "lut.hpp"
 #include "state.hpp"
 #include "extra/check.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <cuda_runtime.h>
@@ -45,8 +46,8 @@ LUT::LUT(const char* f) : d_lut(nullptr), d_age_lut(nullptr), symmetry(false), a
             "LUT symmetry format does not match this build's SYM setting");
     }
 
-    const uint32_t bytes =
-        static_cast<uint32_t>(file_bytes);
+    const std::size_t bytes =
+        static_cast<std:size_t>(file_bytes);
 
     std::ifstream file(path, std::ios::binary);
     if (!file) {
@@ -139,6 +140,8 @@ FaceETile DeviceLUTView::lookup(FaceETile index) {
     #endif
 }
 
+#if MEEP_FEATURE_AGE
+
 MEEP_HOST_DEVICE
 AgeLUTEntry DeviceLUTView::lookupAge(FaceETile index) {
     // Full age-enabled table: direct lookup.
@@ -211,6 +214,8 @@ AgeLUTEntry DeviceLUTView::lookupAge(FaceETile index) {
     #endif
 }
 
+#endif
+
 __host__ __device__
 FaceETile packFace(const CubeTile& tile, unsigned tl, unsigned tr,
                    unsigned bl, unsigned br) {
@@ -229,6 +234,8 @@ void unpackFace(FaceETile face, CubeTile& tile, unsigned tl, unsigned tr,
     tile.cells[bl].elem = static_cast<Element>((face >>  4) & 0xF);
     tile.cells[br].elem = static_cast<Element>( face        & 0xF);
 }
+
+#if MEEP_FEATURE_AGE
 
 MEEP_HOST_DEVICE
 void unpackAgeFace(
@@ -281,3 +288,4 @@ void unpackAgeFace(
     }
 }
 
+#endif
