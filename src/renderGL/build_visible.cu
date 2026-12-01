@@ -1,3 +1,4 @@
+#include "renderGL/scan.hpp"
 #include "extra/check.hpp"
 #include "renderGL/renderGL.hpp"
 #include "renderGL/cube.hpp"
@@ -7,6 +8,8 @@
 #include <cuda_runtime_api.h>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
+#include <stdexcept>
 
 __global__ void getFaceMasks(DeviceWorldView dwv, uint8_t *face_masks);
 __global__ void fillInstances(
@@ -14,7 +17,7 @@ __global__ void fillInstances(
     const uint8_t *face_masks, 
     const uint32_t *offsets, 
     CellInstance *visible_instances, 
-    std::size_t world_sz
+    unsigned world_sz
 );
 
 DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
@@ -32,6 +35,8 @@ DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
   }
   
   const unsigned threads_per_block = 256;
+  if (world_size > std::numeric_limits<unsigned>::max() - (threads_per_block - 1))
+    throw std::length_error("renderGL world size exceeds unsigned kernel indexing capacity");
   const unsigned blocks = (world_size + threads_per_block - 1) / threads_per_block;
 
   // (1)
@@ -41,7 +46,7 @@ DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
 
   // (2)
   DeviceBuffer<uint32_t> offsets(world_size);
-  unsigned visible_ct = scanByteNaiveLaunch(face_masks, offsets, world_size);
+  unsigned visible_ct = meep::scan::naive(face_masks, offsets, world_size, render_stream);
   KERNEL_CHECK_STREAM(this->render_stream);
 
   if(visible_ct == 0){
@@ -55,7 +60,7 @@ DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
     face_masks.data(),
     offsets.data(),
     visible_instances->data(),
-    world_size
+    static_cast<unsigned>(world_size)
   );
   KERNEL_CHECK_STREAM(this->render_stream);
 
@@ -63,7 +68,7 @@ DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
 }
 
 __global__ void getFaceMasks(DeviceWorldView dwv, uint8_t *face_masks){
-  std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
   if(ind >= dwv.size()) return;
 
   Coord coords = dwv.coord(ind);
@@ -77,9 +82,9 @@ __global__ void fillInstances(
     const uint8_t *face_masks, 
     const uint32_t *offsets, 
     CellInstance *visible_instances, 
-    std::size_t world_sz
+    unsigned world_sz
 ){
-  std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
   if(ind >= world_sz) return;
    
   if(face_masks[ind] == 0) return; // completely obscured, non-exposed

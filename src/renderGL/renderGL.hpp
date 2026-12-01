@@ -67,6 +67,7 @@ struct LightSource {
 class RendererGL{
 public:
   void render(WorldState &w, std::mutex &world_mutex);
+  void packFrame();
   bool isGLContextCurrent() const;
   DeviceBufferPtr<CellInstance> buildVisibleCells(WorldState &ws);
   static RendererGL &instance();
@@ -86,13 +87,17 @@ public:
 private:
   RendererGL();
   static std::unique_ptr<RendererGL> &threadInstance();
-  // Exclusive scan of nonzero bytes; returns their count.
-  unsigned scanByteNaiveLaunch(DeviceBuffer<uint8_t> &input, DeviceBuffer<uint32_t> &output,
-                               std::size_t sz);
   DeviceBufferPtr<CellInstance> splitTransparentCells(DeviceBufferPtr<CellInstance> visible_instances);
   void sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_instances, glm::mat4 view);
+  void radixSortTransparentNaive(DeviceBuffer<CellInstance> (&instances)[2],
+                            DeviceBuffer<uint32_t> (&keys)[2], unsigned count);
 
-  GLuint program = 0;
+  GLuint main_program = 0;
+  GLuint copy_program = 0;
+  GLuint copy_framebuffer = 0;
+  GLuint copy_texture = 0;
+  GLuint copy_vao = 0;
+
   DeviceVectorPtr<CellInstance> opaque_instances;
   DeviceVectorPtr<CellInstance> transparent_instances_sorted;
 

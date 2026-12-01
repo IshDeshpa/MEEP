@@ -93,6 +93,20 @@ TARGET   := main
 ARGS     ?=
 SANITIZER ?=
 RUNNER    ?=
+PERF      ?= perf
+SAMPLE    ?= MED
+SAMPLE_RATE_LOW := 49
+SAMPLE_RATE_MED := 99
+SAMPLE_RATE_HI := 497
+ifeq ($(filter $(SAMPLE),LOW MED HI),)
+$(error SAMPLE must be LOW, MED, or HI)
+endif
+ifneq ($(words $(SAMPLE)),1)
+$(error SAMPLE must be LOW, MED, or HI)
+endif
+PERF_FLAGS ?= record -e cpu-clock -F $(SAMPLE_RATE_$(SAMPLE)) --call-graph dwarf -o perf.data --
+PERF_REPORT_FLAGS ?= report --stdio -i perf.data
+PERF_REPORT_FILE ?= perf-report.txt
 VALGRIND  ?= valgrind
 VALGRIND_FLAGS ?= --tool=memcheck --leak-check=full --track-origins=yes
 GDB       ?= gdb
@@ -159,6 +173,10 @@ CXXFLAGS += -I$(CUDA_INC)
 endif
 # Device linking supports out-of-line helpers; LTO enables cross-file inlining.
 NVCCFLAGS := --std=c++20 --expt-relaxed-constexpr -O3 -rdc=true -dlto -arch=$(CUDA_ARCH) -Xcompiler -Wall,-Wextra $(DEFINES) -I$(GLM_DIR) -I.$(if $(CUDA_INC), -I$(CUDA_INC))
+ifeq ($(RUNNER),profile)
+CXXFLAGS += -g
+NVCCFLAGS += -g
+endif
 ifeq ($(RENDERER),GL)
 NVCCFLAGS += $(GL_CFLAGS) $(IMGUI_CFLAGS)
 endif
@@ -185,6 +203,8 @@ else ifeq ($(RUNNER),ncu)
 RUN_COMMAND := $(NCU) $(NCU_FLAGS)
 else ifeq ($(RUNNER),nsys)
 RUN_COMMAND := $(NSYS) $(NSYS_FLAGS)
+else ifeq ($(RUNNER),profile)
+RUN_COMMAND := $(PERF) $(PERF_FLAGS)
 else ifeq ($(RUNNER),gdb)
 RUN_COMMAND := $(GDB) $(GDB_FLAGS)
 else ifeq ($(RUNNER),address)
@@ -198,7 +218,7 @@ $(error RUNNER=thread requires SANITIZER=thread)
 endif
 RUN_COMMAND :=
 else
-$(error RUNNER must be empty, 'valgrind', 'compute-sanitizer', 'ncu', 'nsys', 'gdb', 'address', or 'thread')
+$(error RUNNER must be empty, 'valgrind', 'compute-sanitizer', 'ncu', 'nsys', 'profile', 'gdb', 'address', or 'thread')
 endif
 
 ifeq ($(BACKEND),zluda)
@@ -313,9 +333,15 @@ $(TEST_NAMES): %: $(OBJ_DIR)/$(TEST_DIR)/%
 
 $(TEST_NAMES:%=run-%): run-%: % | $(LUT)
 	$(RUN_ENV) $(RUN_COMMAND) ./$(OBJ_DIR)/$(TEST_DIR)/$* $(if $(filter world_blank,$*),$(if $(strip $(ARGS)),$(ARGS),"$(abspath $(LUT))"),$(ARGS))
+ifeq ($(RUNNER),profile)
+	$(PERF) $(PERF_REPORT_FLAGS) > "$(PERF_REPORT_FILE)"
+endif
 
 run: $(TARGET) | $(LUT)
 	$(RUN_ENV) $(RUN_COMMAND) ./$(TARGET) --lut "$(abspath $(LUT))" $(ARGS)
+ifeq ($(RUNNER),profile)
+	$(PERF) $(PERF_REPORT_FLAGS) > "$(PERF_REPORT_FILE)"
+endif
 
 # rename parameters/locals to match .clang-tidy
 # one clang-tidy job per source file, so `make -jN format` runs N of them at once
@@ -347,6 +373,11 @@ help:
 	@echo "  RUNNER=compute-sanitizer  run any run* target under NVIDIA Compute Sanitizer (memcheck by default)"
 	@echo "  RUNNER=ncu          profile CUDA kernels with Nsight Compute"
 	@echo "  RUNNER=nsys         profile a CUDA timeline with Nsight Systems"
+	@echo "  RUNNER=profile      record CPU samples and write a perf report"
+	@echo "  PERF_FLAGS=...      override perf record command and options"
+	@echo "  PERF_REPORT_FLAGS=... override perf report command and options"
+	@echo "  PERF_REPORT_FILE=$(PERF_REPORT_FILE)  output text report path"
+	@echo "  SAMPLE=$(SAMPLE)          LOW: 49 Hz, MED: 99 Hz, HI: 497 Hz (default MED)"
 	@echo "  RUNNER=gdb          launch any run* target in GDB"
 	@echo "  DEBUG=<level>       select flags from the table below; nonzero levels use -O0 -g and CUDA -G"
 	@echo "  SANITIZER=address   build with AddressSanitizer (separate build/address/)"
@@ -366,7 +397,7 @@ help:
 	@echo
 	@echo "Variables (override as make VAR=value):"
 	@echo '  ARGS="..."          arguments passed to run and run-<test-name>'
-	@echo "  RUNNER=$(RUNNER)  valgrind | compute-sanitizer | ncu | nsys | gdb | address | thread"
+	@echo "  RUNNER=$(RUNNER)  valgrind | compute-sanitizer | ncu | nsys | profile | gdb | address | thread"
 	@echo "  DEBUG=$(DEBUG)            available levels: $(DEBUG_LEVELS)"
 	@echo "  FEATURES=$(FEATURES)    comma-separated feature names (e.g. FOO,BAR)"
 	@echo "  MOUSE_MODE=$(MOUSE_MODE)        0: X11, 1: WSL, 2: Xpra"

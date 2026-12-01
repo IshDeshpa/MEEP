@@ -1,3 +1,4 @@
+#include "renderGL/scan.hpp"
 #include "renderGL/renderGL.hpp"
 #include "extra/check.hpp"
 #include <cstdint>
@@ -34,8 +35,8 @@ RendererGL::splitTransparentCells(DeviceBufferPtr<CellInstance> visible_instance
   // (5)
   DeviceBuffer<uint32_t> opaque_offsets(visible_ct);
   DeviceBuffer<uint32_t> transparent_offsets(visible_ct);
-  unsigned opaque_ct = scanByteNaiveLaunch(opaque_masks, opaque_offsets, visible_ct);
-  unsigned transparent_ct = scanByteNaiveLaunch(transparent_masks, transparent_offsets, visible_ct);
+  unsigned opaque_ct = meep::scan::naive(opaque_masks, opaque_offsets, visible_ct, render_stream);
+  unsigned transparent_ct = meep::scan::naive(transparent_masks, transparent_offsets, visible_ct, render_stream);
   KERNEL_CHECK_STREAM(this->render_stream);
 
   DeviceBufferPtr<CellInstance> transparent_instances = makeDeviceBuffer<CellInstance>(transparent_ct);
@@ -64,14 +65,14 @@ RendererGL::splitTransparentCells(DeviceBufferPtr<CellInstance> visible_instance
 }
 
 __global__ void getOpaqueMasks(CellInstance *visible_instances, unsigned visible_ct, uint8_t *masks){
-  std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
   if(ind >= visible_ct) return;
 
   masks[ind] = (visible_instances[ind].color.a == 255)?1:0;
 }
 
 __global__ void getTransparentMasks(CellInstance *visible_instances, unsigned visible_ct, uint8_t *masks){
-  std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
   if(ind >= visible_ct) return;
 
   masks[ind] = (visible_instances[ind].color.a > 0 && visible_instances[ind].color.a < 255)?1:0;
@@ -89,7 +90,7 @@ __global__ void splitInstances(
     CellInstance *transparent_instances,
     unsigned transparent_ct
 ){
-  std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
   if(ind >= visible_ct) return;
 
   if(opaque_masks[ind] == 1){

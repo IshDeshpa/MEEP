@@ -1,4 +1,5 @@
 #include "renderGL/window.hpp"
+#include "renderGL/renderGL.hpp"
 #include "config.hpp"
 #include <GL/glew.h>
 #include <GL/glx.h>
@@ -8,6 +9,8 @@
 #include <cuda_gl_interop.h>
 #include <cstdlib>
 #include <cstdio>
+#include <bit>
+#include <cstring>
 #include <vector>
 #include <X11/X.h>
 #include <X11/Xlib.h>
@@ -35,6 +38,21 @@ GameWindow::GameWindow(){
    }
 
    this->screen = DefaultScreen(this->disp);
+   // XCreateSimpleWindow inherits the root window's default visual.
+   const Visual *visual = DefaultVisual(disp, screen);
+   auto colorChannel = [](unsigned long mask) {
+      ColorChannel channel{};
+      if (mask) {
+         while ((mask & 1UL) == 0) { mask >>= 1; ++channel.shift; }
+         while (mask) { channel.bits += mask & 1UL; mask >>= 1; }
+      }
+      return channel;
+   };
+
+   red = colorChannel(visual->red_mask);
+   green = colorChannel(visual->green_mask);
+   blue = colorChannel(visual->blue_mask);
+
    for (unsigned int key : VALID_KEYSYMS) {
       const KeyCode code = XKeysymToKeycode(this->disp, key);
       if (code != 0) valid_keys.set(code);
@@ -103,30 +121,43 @@ void GameWindow::initGL(){
   int cuda_device = 0;
   if (cudaGetDevice(&cuda_device) != cudaSuccess)
     throw std::runtime_error("Unable to query the current CUDA device");
-#if !defined(MEEP_FORCE_GLX) || !MEEP_FORCE_GLX
-  auto query_devices = reinterpret_cast<PFNEGLQUERYDEVICESEXTPROC>(eglGetProcAddress("eglQueryDevicesEXT"));
-  auto query_device = reinterpret_cast<PFNEGLQUERYDEVICEATTRIBEXTPROC>(eglGetProcAddress("eglQueryDeviceAttribEXT"));
-  auto platform_display = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
-  EGLint count = 0;
-  if (query_devices && query_device && platform_display &&
-      query_devices(0, nullptr, &count) && count > 0) {
-    std::vector<EGLDeviceEXT> devices(count);
-    if (query_devices(count, devices.data(), &count)) {
-      for (EGLint i = 0; i < count; ++i) {
-        EGLAttrib ordinal = -1;
-        if (query_device(devices[i], EGL_CUDA_DEVICE_NV, &ordinal) && ordinal == cuda_device) {
-          EGLDisplay candidate = platform_display(EGL_PLATFORM_DEVICE_EXT, devices[i], nullptr);
-          if (candidate != EGL_NO_DISPLAY && eglInitialize(candidate, nullptr, nullptr)) {
-            egl_display = candidate;
-            break;
-          }
-        }
-      }
+#if !MEEP_FORCE_GLX
+  try {
+    egl_display = eglGetDisplay(reinterpret_cast<EGLNativeDisplayType>(disp));
+    if (egl_display == EGL_NO_DISPLAY || !eglInitialize(egl_display, nullptr, nullptr))
+      throw std::runtime_error("Unable to initialize EGL for the X11 display");
+    if (!eglBindAPI(EGL_OPENGL_API)) throw std::runtime_error("Unable to bind EGL OpenGL API");
+    const EGLint attributes[] = { EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE,
+      EGL_OPENGL_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
+    EGLint count = 0;
+    if (!eglChooseConfig(egl_display, attributes, nullptr, 0, &count) || count <= 0)
+      throw std::runtime_error("No EGL window configuration found");
+    std::vector<EGLConfig> configs(count);
+    if (!eglChooseConfig(egl_display, attributes, configs.data(), count, &count))
+      throw std::runtime_error("Unable to enumerate EGL window configurations");
+    EGLConfig config = nullptr;
+    const VisualID visual_id = XVisualIDFromVisual(DefaultVisual(disp, screen));
+    for (EGLint i = 0; i < count; ++i) {
+      EGLint id = 0;
+      if (eglGetConfigAttrib(egl_display, configs[i], EGL_NATIVE_VISUAL_ID, &id) &&
+          static_cast<VisualID>(id) == visual_id) { config = configs[i]; break; }
     }
+    if (!config) throw std::runtime_error("No EGL configuration matches the X11 window visual");
+    const EGLint context_attributes[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
+      EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
+    gl_context = eglCreateContext(egl_display, config, EGL_NO_CONTEXT, context_attributes);
+    if (gl_context == EGL_NO_CONTEXT) throw std::runtime_error("Unable to create EGL OpenGL 3.3 context");
+    egl_surface = eglCreateWindowSurface(egl_display, config, static_cast<EGLNativeWindowType>(window), nullptr);
+    if (egl_surface == EGL_NO_SURFACE || !eglMakeCurrent(egl_display, egl_surface, egl_surface, gl_context))
+      throw std::runtime_error("Unable to create or activate EGL window surface");
+    std::fprintf(stderr, "Presentation: EGL window surface\n");
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "EGL presentation unavailable (%s); falling back to GLX\n", error.what());
+    destroyGLContext();
   }
 #endif
 
-  if (egl_display == EGL_NO_DISPLAY || MEEP_FORCE_GLX){
+  if (gl_context == EGL_NO_CONTEXT) {
     // set up with regular glx context
     printf("No EGL found; falling back to GLX\n");
 
@@ -177,27 +208,6 @@ void GameWindow::initGL(){
       destroyGLContext();
       throw std::runtime_error("Unable to create or activate GLX OpenGL 3.3 context");
     }
-  } else {
-    try {
-    if (!eglBindAPI(EGL_OPENGL_API)) throw std::runtime_error("Unable to bind EGL OpenGL API");
-    const EGLint config_attributes[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
-      EGL_OPENGL_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
-    EGLConfig config = nullptr;
-    EGLint configs = 0;
-    if (!eglChooseConfig(egl_display, config_attributes, &config, 1, &configs) || configs == 0)
-      throw std::runtime_error("No suitable EGL OpenGL configuration");
-    const EGLint surface_attributes[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
-    egl_surface = eglCreatePbufferSurface(egl_display, config, surface_attributes);
-    if (egl_surface == EGL_NO_SURFACE) throw std::runtime_error("Unable to create EGL pbuffer");
-    const EGLint context_attributes[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
-      EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
-    gl_context = eglCreateContext(egl_display, config, EGL_NO_CONTEXT, context_attributes);
-    if (gl_context == EGL_NO_CONTEXT || !eglMakeCurrent(egl_display, egl_surface, egl_surface, gl_context))
-      throw std::runtime_error("Unable to create or activate EGL OpenGL 3.3 context");
-    } catch (...) {
-      destroyGLContext();
-      throw;
-    }
   }
 
   try {
@@ -218,7 +228,7 @@ void GameWindow::initGL(){
                                reinterpret_cast<const char *>(glewGetErrorString(status)));
     if (!GLEW_VERSION_3_3) throw std::runtime_error("OpenGL 3.3 is unavailable");
     glGetError(); // GLEW may leave an error in core contexts.
-#ifdef MEEP_FORCE_HOST_COPY
+#if MEEP_FORCE_HOST_COPY
     cuda_matches = false;
 #endif
     if (cuda_matches) {
@@ -256,7 +266,8 @@ void GameWindow::initGL(){
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_buffer);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
       throw std::runtime_error("Offscreen OpenGL framebuffer is incomplete");
-    pixels.resize(static_cast<std::size_t>(SCREEN_WIDTH) * SCREEN_HEIGHT * 4);
+    if (!usesEglPresentation())
+      packed_pixels.resize(static_cast<std::size_t>(SCREEN_WIDTH) * SCREEN_HEIGHT);
     glViewport(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
@@ -293,8 +304,7 @@ void GameWindow::bindFramebuffer(){
   glViewport(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
 }
 
-void GameWindow::present(){
-  if (!isGLContextCurrent()) throw std::runtime_error("OpenGL context is not current on this thread");
+void GameWindow::drawSliders(){
   ImGuiIO &io = ImGui::GetIO();
   io.DisplaySize = ImVec2(SCREEN_WIDTH, SCREEN_HEIGHT);
   const auto now = std::chrono::steady_clock::now();
@@ -314,48 +324,59 @@ void GameWindow::present(){
     }
     ui_events.clear();
   }
-
   ImGui_ImplOpenGL3_NewFrame();
   ImGui::NewFrame();
   ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowSize(ImVec2(300, 100), ImGuiCond_FirstUseEver);
   ImGui::Begin("Settings");
-
-  const ImVec2 ui_pos = ImGui::GetWindowPos();
-  const ImVec2 ui_size = ImGui::GetWindowSize();
-  ui_left.store(ui_pos.x); ui_top.store(ui_pos.y);
-  ui_right.store(ui_pos.x + ui_size.x); ui_bottom.store(ui_pos.y + ui_size.y);
-
+  const ImVec2 pos = ImGui::GetWindowPos();
+  const ImVec2 size = ImGui::GetWindowSize();
+  ui_left.store(pos.x); ui_top.store(pos.y);
+  ui_right.store(pos.x + size.x); ui_bottom.store(pos.y + size.y);
   {
     std::lock_guard lock(sliders_mutex);
     for (auto &slider : sliders) slider();
   }
-
   ImGui::End();
   ImGui::Render();
-  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  bindFramebuffer();
   ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-  glReadBuffer(GL_COLOR_ATTACHMENT0);
-  glPixelStorei(GL_PACK_ALIGNMENT, 1);
-  glReadPixels(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-  // XImage uses the display visual's channel masks; OpenGL starts at the bottom row.
-  auto channel = [](unsigned char value, unsigned long mask) -> unsigned long {
-    if (!mask) return 0;
-    unsigned shift = 0;
-    while ((mask & 1UL) == 0) { mask >>= 1; ++shift; }
-    return ((static_cast<unsigned long>(value) * mask + 127) / 255) << shift;
-  };
-  Visual *visual = DefaultVisual(disp, screen);
-  for (int y = 0; y < SCREEN_HEIGHT; ++y) {
-    for (int x = 0; x < SCREEN_WIDTH; ++x) {
-      const auto i = (static_cast<std::size_t>(SCREEN_HEIGHT - 1 - y) * SCREEN_WIDTH + x) * 4;
-      XPutPixel(image, x, y, channel(pixels[i], visual->red_mask) |
-                channel(pixels[i + 1], visual->green_mask) | channel(pixels[i + 2], visual->blue_mask));
+}
+
+void GameWindow::present(RendererGL &renderer){
+  if (!isGLContextCurrent()) throw std::runtime_error("OpenGL context is not current on this thread");
+  drawSliders();
+  if (gl_context != EGL_NO_CONTEXT) {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT,
+                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (!eglSwapBuffers(egl_display, egl_surface))
+      throw std::runtime_error("Unable to present EGL window surface");
+  } else {
+    renderer.packFrame();
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, GL_RED_INTEGER, GL_UNSIGNED_INT, packed_pixels.data());
+    const bool matching_byte_order =
+        (std::endian::native == std::endian::little && image->byte_order == LSBFirst) ||
+        (std::endian::native == std::endian::big && image->byte_order == MSBFirst);
+    if (image->bits_per_pixel == 32 && sizeof(GLuint) == 4 && matching_byte_order &&
+        image->bytes_per_line >= SCREEN_WIDTH * 4) {
+      for (int y = 0; y < SCREEN_HEIGHT; ++y) {
+        const auto *source = packed_pixels.data() +
+            static_cast<std::size_t>(SCREEN_HEIGHT - 1 - y) * SCREEN_WIDTH;
+        std::memcpy(image->data + static_cast<std::size_t>(y) * image->bytes_per_line,
+                    source, static_cast<std::size_t>(SCREEN_WIDTH) * sizeof(GLuint));
+      }
+    } else {
+      for (int y = 0; y < SCREEN_HEIGHT; ++y)
+        for (int x = 0; x < SCREEN_WIDTH; ++x)
+          XPutPixel(image, x, y, packed_pixels[static_cast<std::size_t>(SCREEN_HEIGHT - 1 - y) * SCREEN_WIDTH + x]);
     }
+    XPutImage(disp, window, gc, image, 0, 0, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+    XFlush(disp);
   }
-  XPutImage(disp, window, gc, image, 0, 0, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
-  XFlush(disp);
 }
 
 void GameWindow::addSlider(std::function<void()> slider){

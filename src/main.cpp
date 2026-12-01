@@ -76,6 +76,12 @@ void inputTick(std::stop_token stop_token, GameWindow& window, Camera& camera,
                double mouse_sensitivity) {
   while (!stop_token.stop_requested()) {
     const time_point start = Clock::now();
+
+    if (INPUT_TICK_RATE <= 0.0F) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      continue;
+    }
+
     inputUpdate(window, camera, mouse_sensitivity);
     input_tick.incAndWait(start);
   }
