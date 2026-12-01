@@ -97,6 +97,10 @@ void worldTick(std::stop_token stop_token) {
 
     {
       std::lock_guard lock(world_mutex);
+#ifdef MEEP_FEATURE_DIRTY
+      if ((world_tick.counter & 1) == 0)
+        world->updateActiveTiles(world_tick.counter);
+#endif
       world->updateWorld(world_tick.counter, *lut);
       world->waitForTick();
       world->swapBuffers();
