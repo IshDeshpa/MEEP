@@ -55,6 +55,8 @@ WorldState::WorldState(std::tuple<size_t, size_t, size_t> dims)
       n_pad(0), m_pad(0), k_pad(0), world(nullptr),
 #ifdef MEEP_FEATURE_TILEMAJOR
       d_tiles{nullptr, nullptr}, pending_phase(1),
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+      d_world(nullptr),
 #else
       d_curr(nullptr), d_next(nullptr),
 #endif
@@ -98,18 +100,24 @@ WorldState::WorldState(std::tuple<size_t, size_t, size_t> dims)
 #else
     const size_t bytes = cell_count * sizeof(Cell);
 #endif
+#ifdef MEEP_FEATURE_1WORLDBUF
+    constexpr size_t world_buffers = 1;
+#else
+    constexpr size_t world_buffers = 2;
+#endif
 
 #ifdef MEEP_FEATURE_DIRTY
     const size_t phase0_tiles = (n_pad / 2) * (m_pad / 2) * (k_pad / 2);
     const size_t phase1_tiles = ((n_pad - 1) / 2) * ((m_pad - 1) / 2) * ((k_pad - 1) / 2);
     const size_t phase0_bytes = ((phase0_tiles + 31) / 32) * sizeof(uint32_t);
     const size_t phase1_bytes = ((phase1_tiles + 31) / 32) * sizeof(uint32_t);
-    // Two worlds, one shared active map (largest grid), and two change maps.
-    if (bytes > max / 2 || phase0_bytes > (max - 2 * bytes) / 2 ||
-        phase1_bytes > max - 2 * bytes - 2 * phase0_bytes) {
+    // World buffer(s), one shared active map (largest grid), and two change maps.
+    if (bytes > max / world_buffers ||
+        phase0_bytes > (max - world_buffers * bytes) / 2 ||
+        phase1_bytes > max - world_buffers * bytes - 2 * phase0_bytes) {
         throw std::overflow_error("World and dirty bitmap allocation size overflows");
     }
-    const size_t required_bytes = 2 * bytes + 2 * phase0_bytes + phase1_bytes;
+    const size_t required_bytes = world_buffers * bytes + 2 * phase0_bytes + phase1_bytes;
     size_t free_bytes, total_bytes;
     CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
     if (required_bytes > free_bytes) {
@@ -119,9 +127,9 @@ WorldState::WorldState(std::tuple<size_t, size_t, size_t> dims)
 #else
     size_t free_bytes, total_bytes;
     CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
-    if (bytes > free_bytes / 2) {
+    if (bytes > free_bytes / world_buffers) {
         throw std::runtime_error(
-            "Insufficient free GPU memory for both padded world buffers");
+            "Insufficient free GPU memory for the padded world buffer(s)");
     }
 #endif
 
@@ -144,6 +152,8 @@ WorldState::WorldState(std::tuple<size_t, size_t, size_t> dims)
 #ifdef MEEP_FEATURE_TILEMAJOR
         CUDA_CHECK(cudaMalloc(&d_tiles[0], tile_bytes[0]));
         CUDA_CHECK(cudaMalloc(&d_tiles[1], tile_bytes[1]));
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+        CUDA_CHECK(cudaMalloc(&d_world, bytes));
 #else
         CUDA_CHECK(cudaMalloc(&d_curr, bytes));
         CUDA_CHECK(cudaMalloc(&d_next, bytes));
@@ -168,6 +178,8 @@ WorldState::WorldState(std::tuple<size_t, size_t, size_t> dims)
     device_view.tiles[1] = d_tiles[1];
     // Tick 0 is phase 0 and gathers from phase 1, as if a phase-1 pair just ran.
     device_view.live_phase = pending_phase;
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+    device_view.cells = d_world;
 #else
     device_view.curr = d_curr;
     device_view.next = d_next;
@@ -230,6 +242,9 @@ void WorldState::release() noexcept {
         if (buffer) cudaFree(buffer);
         buffer = nullptr;
     }
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+    if (d_world) cudaFree(d_world);
+    d_world = nullptr;
 #else
     if (d_curr) cudaFree(d_curr);
     if (d_next) cudaFree(d_next);
@@ -280,6 +295,8 @@ void WorldState::swapBuffers() {
 #ifdef MEEP_FEATURE_TILEMAJOR
     // Updates are in place per phase; only the newest buffer changes.
     device_view.live_phase = pending_phase;
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+    // In-place updates: the single buffer is current once waitForTick returns.
 #else
     std::swap(d_curr, d_next); // swap in-CPU copies
     device_view.curr = d_curr;
@@ -302,6 +319,9 @@ void WorldState::uploadWorld() {
         CUDA_CHECK(cudaMemcpy(d_tiles[p], tiles.data(), tiles.size() * sizeof(Cell),
                               cudaMemcpyHostToDevice));
     }
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+    CUDA_CHECK(cudaMemcpy(d_world, world, n_pad * m_pad * k_pad * sizeof(Cell),
+                          cudaMemcpyHostToDevice));
 #else
     const size_t bytes = n_pad * m_pad * k_pad * sizeof(Cell);
     CUDA_CHECK(cudaMemcpy(d_curr, world, bytes, cudaMemcpyHostToDevice));
@@ -336,7 +356,7 @@ void WorldState::downloadWorld(std::vector<Cell>& out) const {
                 out[paddedIndex(x, y, z)] = tiles[p][idx];
             }
 #else
-    CUDA_CHECK(cudaMemcpy(out.data(), d_curr, out.size() * sizeof(Cell),
+    CUDA_CHECK(cudaMemcpy(out.data(), device_view.readBuffer(), out.size() * sizeof(Cell),
                           cudaMemcpyDeviceToHost));
 #endif
 }
@@ -464,10 +484,10 @@ void DeviceWorldView::writeTile(uint32_t x, uint32_t y, uint32_t z,
 __host__ __device__
 Cell DeviceWorldView::readCell(uint32_t x, uint32_t y, uint32_t z) const noexcept {
 #ifdef __CUDA_ARCH__
-    return curr[index(x, y, z)];
+    return readBuffer()[index(x, y, z)];
 #else
     Cell c;
-    cudaMemcpy(&c, &curr[index(x, y, z)], sizeof(Cell), cudaMemcpyDeviceToHost);
+    cudaMemcpy(&c, &readBuffer()[index(x, y, z)], sizeof(Cell), cudaMemcpyDeviceToHost);
     return c;
 #endif
 }
@@ -482,9 +502,9 @@ CubeTile DeviceWorldView::readTile(uint32_t x, uint32_t y, uint32_t z) const noe
         const uint32_t dz = c & 1;
         const uint32_t ind = base + m_pad * k_pad * dx + k_pad * dy + dz;
 #ifdef __CUDA_ARCH__
-        tile.cells[c] = curr[ind];
+        tile.cells[c] = readBuffer()[ind];
 #else
-        cudaMemcpy(&tile.cells[c], &curr[ind], sizeof(Cell), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&tile.cells[c], &readBuffer()[ind], sizeof(Cell), cudaMemcpyDeviceToHost);
 #endif
     }
     return tile;
@@ -494,9 +514,9 @@ __host__ __device__
 void DeviceWorldView::writeCell(uint32_t x, uint32_t y, uint32_t z,
                                 const Cell cell) const noexcept {
 #ifdef __CUDA_ARCH__
-    next[index(x, y, z)] = cell;
+    writeBuffer()[index(x, y, z)] = cell;
 #else
-    cudaMemcpy(&next[index(x, y, z)], &cell, sizeof(Cell), cudaMemcpyHostToDevice);
+    cudaMemcpy(&writeBuffer()[index(x, y, z)], &cell, sizeof(Cell), cudaMemcpyHostToDevice);
 #endif
 }
 
@@ -510,9 +530,9 @@ void DeviceWorldView::writeTile(uint32_t x, uint32_t y, uint32_t z,
         const uint32_t dz = c & 1;
         const uint32_t ind = base + m_pad * k_pad * dx + k_pad * dy + dz;
 #ifdef __CUDA_ARCH__
-        next[ind] = tile.cells[c];
+        writeBuffer()[ind] = tile.cells[c];
 #else
-        cudaMemcpy(&next[ind], &tile.cells[c], sizeof(Cell), cudaMemcpyHostToDevice);
+        cudaMemcpy(&writeBuffer()[ind], &tile.cells[c], sizeof(Cell), cudaMemcpyHostToDevice);
 #endif
     }
 }
@@ -633,25 +653,27 @@ __global__ static void gatherActiveTiles(DeviceWorldView buffers, uint32_t tile_
 }
 #endif
 
+#ifndef MEEP_WORLD_DOUBLE_BUFFER
+__device__ __forceinline__ static uint64_t tileToBits(const CubeTile& tile) {
+    uint64_t bits;
+    memcpy(&bits, &tile, sizeof(bits));
+    return bits;
+}
+#endif
+
 #ifdef MEEP_FEATURE_TILEMAJOR
-__device__ __forceinline__ static uint64_t loadTileBits(const Cell* buffer, uint32_t tile_id) {
-    return reinterpret_cast<const uint64_t*>(buffer)[tile_id];
-}
-
-__device__ __forceinline__ static void storeTileBits(Cell* buffer, uint32_t tile_id, uint64_t bits) {
-    reinterpret_cast<uint64_t*>(buffer)[tile_id] = bits;
-}
-
 __device__ __forceinline__ static CubeTile bitsToTile(uint64_t bits) {
     CubeTile tile;
     memcpy(&tile, &bits, sizeof(tile));
     return tile;
 }
 
-__device__ __forceinline__ static uint64_t tileToBits(const CubeTile& tile) {
-    uint64_t bits;
-    memcpy(&bits, &tile, sizeof(bits));
-    return bits;
+__device__ __forceinline__ static uint64_t loadTileBits(const Cell* buffer, uint32_t tile_id) {
+    return reinterpret_cast<const uint64_t*>(buffer)[tile_id];
+}
+
+__device__ __forceinline__ static void storeTileBits(Cell* buffer, uint32_t tile_id, uint64_t bits) {
+    reinterpret_cast<uint64_t*>(buffer)[tile_id] = bits;
 }
 
 // First tick of phase p: assemble tile `tile_id` from the newest copies of its
@@ -749,6 +771,52 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     }
 #endif
 }
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+// In place: a phase's tiles are disjoint and each thread reads its 8 cells
+// before writing them, so no thread observes another's partial update.
+__global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
+                                  uint32_t tile_count, uint32_t tile_phase,
+                                  uint32_t face_phase) {
+    const uint32_t tile_id = blockIdx.x * blockDim.x + threadIdx.x;
+    // No early return: every lane must reach the warp ballot below.
+    const bool in_range = tile_id < tile_count;
+#ifdef MEEP_FEATURE_DIRTY
+    // Inactive tiles are already current in place: skip reads and writes.
+    const bool active = in_range && buffers.checkTileDirty(tile_id);
+    bool dirty = false;
+#else
+    const bool active = in_range;
+#endif
+
+    if (active) {
+        uint32_t tx, ty, tz;
+        tileCoords(tile_id, buffers.tilesY(tile_phase), buffers.tilesZ(tile_phase), tx, ty, tz);
+        // Partition origins are padded coordinates; expose visible-world origins.
+        const Coord origin(static_cast<int>(2 * tx + tile_phase) - 1,
+                           static_cast<int>(2 * ty + tile_phase) - 1,
+                           static_cast<int>(2 * tz + tile_phase) - 1);
+        const CubeTile tile = buffers.readTile(origin);
+        const CubeTile next_tile = stateTransition(lut, tile, face_phase);
+        // Unchanged tiles (any byte, state bits included) need no store.
+        if (tileToBits(next_tile) != tileToBits(tile))
+            buffers.writeTile(origin, next_tile);
+#ifdef MEEP_FEATURE_DIRTY
+        dirty = next_tile != tile;
+#endif
+    }
+
+#ifdef MEEP_FEATURE_DIRTY
+    uint32_t* dirty_next = tile_phase == 0 ? buffers.phase0_dirty_next : buffers.phase1_dirty_next;
+    const unsigned ballot = __ballot_sync(0xffffffffu, dirty);
+    // Lane 0 is in range whenever any lane of its warp is.
+    if ((threadIdx.x & 31u) == 0 && in_range) {
+        if (face_phase == 0)
+            dirty_next[tile_id >> 5] = ballot;
+        else
+            dirty_next[tile_id >> 5] |= ballot;
+    }
+#endif
+}
 #else
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
@@ -791,7 +859,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     }
 #endif
 }
-#endif // MEEP_FEATURE_TILEMAJOR
+#endif // buffer model
 
 __device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase) {
     CubeTile next_tile = tile; // Keep reserved state bits initialized.

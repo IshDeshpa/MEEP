@@ -14,7 +14,7 @@
 #define MEEP_SRC_DIR "src"
 #endif
 
-#if defined(MEEP_FEATURE_DIRTY) || defined(MEEP_FEATURE_TILEMAJOR)
+#if defined(MEEP_FEATURE_DIRTY) || !defined(MEEP_WORLD_DOUBLE_BUFFER)
 namespace {
 void require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
@@ -185,7 +185,7 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
         std::vector<bool>(tileCount(grids[0]), true), std::vector<bool>(tileCount(grids[1]), true)};
     std::array<std::vector<bool>, 2> activity{
         std::vector<bool>(tileCount(grids[0])), std::vector<bool>(tileCount(grids[1]))};
-#ifndef MEEP_FEATURE_TILEMAJOR
+#ifdef MEEP_WORLD_DOUBLE_BUFFER
     const Cell* original_curr = world.d_curr;
 #endif
     size_t sleeping = 0;
@@ -230,9 +230,9 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
                 }
             }
         }
-#ifndef MEEP_FEATURE_TILEMAJOR
+#ifdef MEEP_WORLD_DOUBLE_BUFFER
         // Poison visible destinations to catch missing sleeping-tile carry-forward.
-        // (Tile-major updates are in place: sleeping tiles are never rewritten.)
+        // (Single-buffer and tile-major updates are in place: sleeping tiles are never rewritten.)
         auto poisoned = current;
         for (size_t x = 1; x <= n; ++x)
             for (size_t y = 1; y <= m; ++y)
@@ -258,7 +258,7 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
         checkBitmap(phase == 0 ? world.d_phase0_dirty_next : world.d_phase1_dirty_next,
                     changes[phase], "changes tick=" + std::to_string(tick));
 #endif
-#ifndef MEEP_FEATURE_TILEMAJOR
+#ifdef MEEP_WORLD_DOUBLE_BUFFER
         require((world.d_curr == original_curr) == ((tick & 1) != 0), "Wrong world buffer parity");
 #endif
         current = std::move(next);
@@ -273,8 +273,8 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
 #endif
 
 int main() {
-#if !defined(MEEP_FEATURE_DIRTY) && !defined(MEEP_FEATURE_TILEMAJOR)
-    std::cout << "SKIP: built without MEEP_FEATURE_DIRTY or MEEP_FEATURE_TILEMAJOR\n";
+#if !defined(MEEP_FEATURE_DIRTY) && defined(MEEP_WORLD_DOUBLE_BUFFER)
+    std::cout << "SKIP: built without MEEP_FEATURE_DIRTY, TILEMAJOR, or 1WORLDBUF\n";
     return 0;
 #else
     try {

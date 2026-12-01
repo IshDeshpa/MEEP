@@ -306,6 +306,14 @@ phase, `tiles[p]`. Tile t of phase p owns bytes [8t, 8t+8) in cell order c.
 - With `DIRTY`, inactive tiles skip both ticks entirely; no carry-forward copy
   is needed.
 
+`FEATURES=...,1WORLDBUF` (cannot combine with TILEMAJOR) keeps the default
+row-major layout but drops `curr`/`next`. Tiles update in place: inactive DIRTY
+tiles skip both the read and the write, and unchanged tiles are never stored.
+`swapBuffers` is a no-op. It gives up render/tick overlap through double
+buffering and assumes every rule reads only its own tile. On the mostly static
+benchmark worlds it is the fastest full-update model; see the plan notes before
+choosing a default.
+
 Ticker indices (DeviceWorldView dimensions, tile ids, kernel parameters) are
 `uint32_t` in every build, because GPUs have no 64-bit integer divide. The
 constructor rejects padded worlds over 2^32 cells.

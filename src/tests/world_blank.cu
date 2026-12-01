@@ -45,7 +45,7 @@ void checkCells(const std::vector<Cell>& actual, const std::vector<Cell>& expect
     }
 }
 
-#ifndef MEEP_FEATURE_TILEMAJOR
+#ifdef MEEP_WORLD_DOUBLE_BUFFER
 void checkBuffer(const Cell* buffer, const std::vector<Cell>& expected,
                  const std::string& label) {
     std::vector<Cell> actual(expected.size());
@@ -90,6 +90,8 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
 #ifdef MEEP_FEATURE_TILEMAJOR
     require(world.device_view.tiles[0] == world.d_tiles[0] &&
                 world.device_view.tiles[1] == world.d_tiles[1] &&
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+    require(world.device_view.cells == world.d_world &&
 #else
     require(world.device_view.curr == world.d_curr &&
                 world.device_view.next == world.d_next &&
@@ -120,13 +122,13 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
     require(std::memcmp(world.world, expected.data(), buffer_bytes) == 0,
             "CPU world did not initialize blank");
     checkLive(world, expected, "Initial world");
-#ifndef MEEP_FEATURE_TILEMAJOR
+#ifdef MEEP_WORLD_DOUBLE_BUFFER
     checkBuffer(world.d_curr, expected, "Initial current buffer");
     checkBuffer(world.d_next, expected, "Initial next buffer");
     const Cell* original_current = world.d_curr;
 #endif
     for (size_t tick = 0; tick < ticks; ++tick) {
-#ifndef MEEP_FEATURE_TILEMAJOR
+#ifdef MEEP_WORLD_DOUBLE_BUFFER
         // Expose skipped output writes; source world stays entirely blank.
         CUDA_CHECK(cudaMemcpy(world.d_next, poisoned.data(), buffer_bytes,
                               cudaMemcpyHostToDevice));
@@ -136,7 +138,7 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
 #endif
         world.updateWorld(tick, lut);
         world.waitForTick();
-#ifndef MEEP_FEATURE_TILEMAJOR
+#ifdef MEEP_WORLD_DOUBLE_BUFFER
         checkBuffer(world.d_next, expected, "Output after tick " + std::to_string(tick));
         checkBuffer(world.d_curr, expected, "Input after tick " + std::to_string(tick));
 #endif
@@ -146,6 +148,9 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
 #ifdef MEEP_FEATURE_TILEMAJOR
         require(world.device_view.live_phase == ((tick >> 1) & 1),
                 "swapBuffers did not publish the updated tile phase");
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+        require(world.device_view.cells == world.d_world,
+                "swapBuffers changed the single world buffer");
 #else
         require(world.device_view.curr == world.d_curr &&
                     world.device_view.next == world.d_next,

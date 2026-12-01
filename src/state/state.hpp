@@ -11,6 +11,16 @@
 #include <vector>
 #include <glm/vec3.hpp>
 
+// World buffer models (pick at most one flag; neither = default ping-pong):
+// - MEEP_FEATURE_TILEMAJOR: one tile-major buffer per tile phase.
+// - MEEP_FEATURE_1WORLDBUF: one row-major buffer, tiles updated in place.
+#if defined(MEEP_FEATURE_TILEMAJOR) && defined(MEEP_FEATURE_1WORLDBUF)
+#error "TILEMAJOR keeps one buffer per tile phase; it cannot combine with 1WORLDBUF"
+#endif
+#if !defined(MEEP_FEATURE_TILEMAJOR) && !defined(MEEP_FEATURE_1WORLDBUF)
+#define MEEP_WORLD_DOUBLE_BUFFER 1 // Row-major current/next, swapped every tick.
+#endif
+
 using dim = std::size_t;
 using Coord = glm::ivec3;
 
@@ -27,7 +37,7 @@ struct Cell {
   std::uint8_t state: 4;
 };
 
-#if defined(MEEP_FEATURE_DIRTY) || defined(MEEP_FEATURE_TILEMAJOR)
+#if defined(MEEP_FEATURE_DIRTY) || !defined(MEEP_WORLD_DOUBLE_BUFFER)
 struct alignas(8) CubeTile {
   Cell cells[8];
 #ifdef MEEP_FEATURE_DIRTY
@@ -53,6 +63,9 @@ struct DeviceWorldView {
   // of a phase gathers from tiles[p^1]. live_phase names the newest buffer.
   Cell* tiles[2];
   std::uint32_t live_phase;
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+  // Row-major padded; tiles of a phase are disjoint, so ticks update in place.
+  Cell* cells;
 #else
   const Cell* curr;
   Cell* next;
@@ -86,6 +99,17 @@ struct DeviceWorldView {
   MEEP_HOST_DEVICE
   Cell* locate(std::uint32_t xp, std::uint32_t yp, std::uint32_t zp,
                std::uint32_t& idx) const noexcept;
+#endif
+
+#ifndef MEEP_FEATURE_TILEMAJOR
+  // Row-major source and destination of a tick (the same buffer in 1WORLDBUF).
+#ifdef MEEP_FEATURE_1WORLDBUF
+  MEEP_HOST_DEVICE const Cell* readBuffer() const noexcept { return cells; }
+  MEEP_HOST_DEVICE Cell* writeBuffer() const noexcept { return cells; }
+#else
+  MEEP_HOST_DEVICE const Cell* readBuffer() const noexcept { return curr; }
+  MEEP_HOST_DEVICE Cell* writeBuffer() const noexcept { return next; }
+#endif
 #endif
 
   MEEP_HOST_DEVICE std::uint32_t visibleN() const noexcept { return n_pad - 2; }
@@ -131,6 +155,8 @@ struct WorldState {
   Cell* d_tiles[2];
   // Phase updated by the last updateWorld; published by swapBuffers.
   std::uint32_t pending_phase;
+#elif defined(MEEP_FEATURE_1WORLDBUF)
+  Cell* d_world;
 #else
   Cell* d_curr;
   Cell* d_next;
@@ -170,7 +196,8 @@ struct WorldState {
 #endif
   void updateWorld(std::size_t tick, LUT& lut);
   void waitForTick();
-  // Publish the finished tick to device_view (swap, or the live tile phase).
+  // Publish the finished tick to device_view: swap, set the live tile phase,
+  // or (1WORLDBUF) nothing, since the single buffer is already current.
   void swapBuffers();
 
 private:

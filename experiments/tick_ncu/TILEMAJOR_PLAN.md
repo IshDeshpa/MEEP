@@ -188,18 +188,42 @@ Per-kernel NCU at 500³. These are single-pass quick checks with `--cache-contro
 | gatherActiveTiles | 1.15 ms, 157 M inst | 0.82 ms, 83 M inst |
 
 ### Open follow-ups
-- **In-place base layout (proposed, not built).** Drop `curr`/`next` in the row-major build and update tiles in place.
-  - Safe: tiles in a phase are disjoint, ticks are stream-ordered, and the renderer reads under `world_mutex` after `waitForTick`.
-  - Gains:
-    - Dirty-mode sleeping tiles skip both the read and the write; expect dirty `updateTile` ≈ 0.3 ms at 500³, like tile-major.
-    - Full mode can skip the store for unchanged tiles, so write traffic scales with change.
-    - One world buffer instead of two; no swap and no carry-forward.
-  - Costs:
-    - No future render/tick overlap through double buffering.
-    - Any rule that reads outside its own tile (diffusion, lighting) would need a second buffer again.
-    - The poison and parity test checks become `downloadWorld()` comparisons.
-    - `docs/architecture.md` and `AGENTS.md` describe double buffering and would need updating.
-  - Doesn't fix: active tiles still do uncoalesced byte access; the full-mode gain still needs tile-major.
 - `gatherActiveTiles` (0.82 ms every other tick) is now the largest dirty-mode cost: 15.8 M threads, each doing up to 9 scattered bitmap reads. Candidates: one thread per bitmap word, or folding the neighbor-dirty test into the bitmap words with shifts.
 - Tick A: lanes `tz` and `tz+1` share a source tile per `(lx,ly)` row, so `__shfl` could halve its 64-bit loads. It is already DRAM-bound, so the gain is limited.
 - The full `run_ncu.sh` before/after pass is not done yet. Use `VARIANTS="full tilemajor_full dirty tilemajor_dirty" ./run_ncu.sh`; the baseline `.ncu-repz` files already exist for `full`/`dirty`.
+
+## Single row-major buffer (`MEEP_FEATURE_1WORLDBUF`)
+
+Built after the tile-major work, as a separate commit.
+- **Layout:** row-major padded storage, the same as default, but one buffer with tiles updated in place. Safe because a phase's tiles are disjoint, ticks are stream-ordered, and the renderer reads under `world_mutex` after `waitForTick`.
+- **Skipping:** inactive (DIRTY) tiles skip the read and the write; full mode skips the store when the tile's 8 bytes are unchanged. `swapBuffers` is a no-op.
+- **Flags:** combining it with `TILEMAJOR` is a compile error. `MEEP_WORLD_DOUBLE_BUFFER` is defined when neither flag is set (the default ping-pong build).
+- **Costs:**
+  - No render/tick overlap through double buffering. Future plan: a renderer "changed" list instead of copying world state.
+  - Any rule that reads outside its own tile would need a second buffer again.
+
+### Results: three buffer models (RTX 2070, uninstrumented `tick_bench`, 1000 ticks, mean GPU ms per tick)
+`results/timing_buffer_models.csv`; all builds have 32-bit indexing.
+
+| size | default | 1WORLDBUF | TILEMAJOR | default+DIRTY | 1WORLDBUF+DIRTY | TILEMAJOR+DIRTY |
+|---|---|---|---|---|---|---|
+| 81×21×81 | 0.0056 | 0.0054 | 0.0054 | 0.0073 | 0.0069 | 0.0068 |
+| 100³ | 0.0118 | 0.0100 | 0.0102 | 0.0167 | 0.0122 | 0.0120 |
+| 150³ | 0.0313 | 0.0223 | 0.0265 | 0.0459 | 0.0245 | 0.0242 |
+| 200³ | 0.0652 | 0.0498 | 0.0560 | 0.0987 | 0.0329 | 0.0327 |
+| 250³ | 0.1167 | 0.0661 | 0.0848 | 0.1603 | 0.0583 | 0.0580 |
+| 300³ | 0.1952 | 0.1111 | 0.1420 | 0.2725 | 0.0961 | 0.0961 |
+| 400³ | 0.4547 | 0.2692 | 0.3327 | 0.6483 | 0.2427 | 0.2351 |
+| 500³ | 0.8792 | 0.5304 | 0.6746 | 1.2519 | 0.6494 | 0.6290 |
+
+**Why 1WORLDBUF full beats TILEMAJOR full here.** The `elem_spheres` worlds are about 99.9% static (dirty active fraction 0.07% at 500³). Single-pass NCU at 500³:
+
+| build | per-tick traffic | time |
+|---|---|---|
+| 1WORLDBUF full | 126 MB read, ~2 MB written | 0.61 ms every tick |
+| TILEMAJOR full, tick A | 131 MB read, 125 MB written | 1.06 ms |
+| TILEMAJOR full, tick B | 126 MB read, ~0 written | 0.43 ms |
+
+The gather tick must rewrite every tile into the other phase's buffer, while in-place updates store only changed tiles. On this mostly static benchmark, that write saving outweighs tile-major's coalescing. Expect the order to flip when most tiles change every tick: 1WORLDBUF then writes everything with byte stores, and TILEMAJOR's 64-bit coalesced access wins. **A high-churn benchmark world is needed before choosing between them.**
+
+With DIRTY, the two in-place models are tied (0.65 vs 0.63 ms at 500³): `updateTile` is 0.29–0.39 ms with about 2 MB of traffic either way. `gatherActiveTiles` (0.83 ms every other tick) dominates both.

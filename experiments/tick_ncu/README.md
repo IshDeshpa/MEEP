@@ -42,12 +42,13 @@ On WSL, `ERR_NVGPUCTRPERM` means Windows must allow GPU performance counters:
 NVIDIA Control Panel → Desktop → Enable Developer Settings, then Developer →
 Manage GPU Performance Counters → "Allow access to all users".
 
-## Tile-major comparison
+## Buffer-model comparison
 
-`bin/tick_bench_{full32,dirty32,tilemajor_full,tilemajor_dirty}` are built the same way, with `FEATURES` plus `TILEMAJOR` for the tile-major variants. Choose binaries with `VARIANTS`; `run_timing.sh` also takes `SUMMARY`:
+`bin/tick_bench_{default,1worldbuf,tilemajor}_{full,dirty}` are built like the binaries above. Add `1WORLDBUF` or `TILEMAJOR` to `FEATURES`, plus `DIRTY` for the `_dirty` variants. Choose binaries with `VARIANTS`; `run_timing.sh` also takes `SUMMARY`. `run_timing.sh` records the binary name in the `variant` column.
 
 ```sh
-VARIANTS="full full32 tilemajor_full dirty dirty32 tilemajor_dirty" SUMMARY=results/timing_tilemajor.csv ./run_timing.sh
+VARIANTS="default_full 1worldbuf_full tilemajor_full default_dirty 1worldbuf_dirty tilemajor_dirty" \
+  SUMMARY=results/timing_buffer_models.csv ./run_timing.sh
 ```
 
 The design, measurements and lessons are in `TILEMAJOR_PLAN.md`.
