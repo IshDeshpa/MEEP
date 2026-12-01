@@ -688,7 +688,9 @@ def main():
     outputs = generateLUT(with_age=args.age)
 
     if args.sym:
-        stored_outputs = generateSymLUT(outputs, with_age=args.age)
+        stored_outputs = generateSymLUT(
+            outputs, with_age=args.age
+        )
         verifySymmetryLUT(
             outputs, stored_outputs, with_age=args.age
         )
@@ -705,120 +707,16 @@ def main():
     assert loaded == stored_outputs
 
     if args.age:
-        lifecycle_path = Path(args.output).with_suffix(".lifecycle.bin")
+        lifecycle_path = Path(args.output).with_suffix(
+            ".lifecycle.bin"
+        )
         writeLifecycle(lifecycle_path)
 
-    print(f"Mode: {'symmetry' if args.sym else 'full'}")
-    print(f"Age metadata: {args.age}")
-    print(f"Entries: {len(stored_outputs)}")
-    print(f"Bytes: {len(stored_outputs) * entry_bytes}")
-    print(f"Written to: {args.output}")
-    print("Binary round-trip check passed.")
-
-    tile = encodeTile([
-    Elem.WATER, Elem.BLOCK,
-    Elem.AIR,   Elem.BLOCK,
-    ])
-
-    input_ages = [5, 0, 2, 0]
-
-    output, origins = evalTile(tile, with_age=True)
-
-    # Simulate applying the metadata, without incrementing ages yet.
-    output_ages = [
-        0 if origin == RESET_AGE else input_ages[origin]
-        for origin in origins
-    ]
-
-    print("\nBefore: element(age)")
-    before = decodeTile(tile)
-    for row in (0, 2):
-        print(" | ".join(
-            f"{before[i].name}({input_ages[i]})"
-            for i in (row, row + 1)
-        ))
-
-    print("\nAfter: element(age)")
-    after = decodeTile(output)
-    for row in (0, 2):
-        print(" | ".join(
-            f"{after[i].name}({output_ages[i]})"
-            for i in (row, row + 1)
-        ))
-
-    print(f"\nOrigins: {origins}")
-
-    for code in range(len(PROBABILITY_THRESHOLDS)):
-        choices = [
-            chooseOutcome(code, roll)
-            for roll in range(PROBABILITY_SCALE)
-        ]
-
-        print(
-            f"Code {code:02b}: "
-            f"A={choices.count(0)}/8, "
-            f"B={choices.count(1)}/8"
-        )
-
-    elems = [
-    Elem.HOTAIR, Elem.AIR,
-    Elem.BLOCK,  Elem.BLOCK,
-    ]
-    origins = list(range(len(elems)))
-
-    result, moved = horizontalFlow(elems, origins)
-
-    assert result == [
-        Elem.AIR,   Elem.HOTAIR,
-        Elem.BLOCK, Elem.BLOCK,
-    ]
-    assert origins == [1, 0, 2, 3]
-    assert moved == [True, True, False, False]
-
-    print("Horizontal flow check passed.")
-
-    tile = encodeTile([
-    Elem.HOTAIR, Elem.AIR,
-    Elem.BLOCK,  Elem.BLOCK,
-    ])
-
-    normal, normal_origins = evalTile(tile, with_age=True)
-    drifted, drift_origins = evalTile(
-        tile, with_age=True, drift=True
+    print(
+        f"Wrote {args.output}: "
+        f"{len(stored_outputs)} entries, "
+        f"{len(stored_outputs) * entry_bytes} bytes"
     )
-
-    assert decodeTile(normal) == [
-        Elem.HOTAIR, Elem.AIR,
-        Elem.BLOCK,  Elem.BLOCK,
-    ]
-    assert normal_origins == [0, 1, 2, 3]
-
-    print("Normal:", [elem.name for elem in decodeTile(normal)])
-    print("Normal origins:", normal_origins)
-
-    print("Drifted:", [elem.name for elem in decodeTile(drifted)])
-    print("Drift origins:", drift_origins)
-
-    assert decodeTile(drifted) == [
-        Elem.AIR,   Elem.HOTAIR,
-        Elem.BLOCK, Elem.BLOCK,
-    ]
-    assert drift_origins == [1, 0, 2, 3]
-
-    print("Normal and drift outcomes passed.")
-
-    prob_entries = generateProbabilityLUT(with_age=args.age)
-
-    assert len(prob_entries) == 0x10000
-
-    different = sum(
-        normal != drifted
-        for normal, drifted, code in prob_entries
-    )
-
-    print(f"Probability entries: {len(prob_entries)}")
-    print(f"Entries with different outcomes: {different}")
-
 
 if __name__ == "__main__":
     main()
