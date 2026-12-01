@@ -2,19 +2,10 @@ CXX      := g++
 GLM_DIR  := glm
 OBJ_DIR  := build
 PYTHON   ?= python3
+
 # Shared by normal/debug builds; this is generated data, not an object file.
 ALPHA_LUT := build/lut_alpha.bin
-LUT ?= build/lut.bin
-# Optional generator switches: --age --prob --sym
-FLAGS := $(if $(filter age,$(MAKECMDGOALS)),--age) \
-         $(if $(filter prob,$(MAKECMDGOALS)),--prob) \
-         $(if $(filter sym,$(MAKECMDGOALS)),--sym)
 
-LUT_AGE := $(if $(filter --age,$(FLAGS)),1,0)
-LUT_PROB := $(if $(filter --prob,$(FLAGS)),1,0)
-LUT_SYM := $(if $(filter --sym,$(FLAGS)),1,0)
-
-LUT_OUTPUT := build/lut_a$(LUT_AGE)_p$(LUT_PROB)_s$(LUT_SYM).bin
 # subfolders whose sources are compiled in; includes are relative to src/
 # (e.g. #include "render/camera.h")
 RENDERER ?= GL
@@ -28,6 +19,7 @@ endif
 ifneq ($(filter $(FORCE_GLX),0 1),$(FORCE_GLX))
 $(error FORCE_GLX must be 0 or 1)
 endif
+
 ifeq ($(RENDERER),CUDA)
 RENDER_MODULE := render
 else ifeq ($(RENDERER),GL)
@@ -47,13 +39,32 @@ DEBUG_FLAGS_2 := $(DEBUG_FLAGS_1) MEEP_DEBUG_RENDER_TRACE
 
 DEBUG    ?= 0
 
+# One comma-separated list controls rendering and simulation features.
+# Simulation features: AGE, PROBABILITY, SYMMETRY.
 FEATURES ?= LIGHTING,TRANSPARENCY,FACEMASK
 empty :=
 space := $(empty) $(empty)
 comma := ,
 hash := \#
-FEATURE_FLAGS := $(addprefix -DMEEP_FEATURE_,$(subst $(comma),$(space),$(FEATURES)))
-SHADER_DEFINES := $(foreach feature,$(subst $(comma),$(space),$(FEATURES)),$(hash)define MEEP_FEATURE_$(feature) 1\n)
+
+FEATURE_LIST := $(sort $(subst $(comma),$(space),$(FEATURES)))
+FEATURE_FLAGS := $(addsuffix =1,$(addprefix -DMEEP_FEATURE_,$(FEATURE_LIST)))
+
+# Simulation features select the generator arguments and LUT filename.
+LUT_AGE := $(if $(filter AGE,$(FEATURE_LIST)),1,0)
+LUT_PROB := $(if $(filter PROBABILITY,$(FEATURE_LIST)),1,0)
+LUT_SYM := $(if $(filter SYMMETRY,$(FEATURE_LIST)),1,0)
+
+LUT_FLAGS := $(if $(filter 1,$(LUT_AGE)),--age) \
+             $(if $(filter 1,$(LUT_PROB)),--prob) \
+             $(if $(filter 1,$(LUT_SYM)),--sym)
+
+LUT_OUTPUT := build/lut_a$(LUT_AGE)_p$(LUT_PROB)_s$(LUT_SYM).bin
+LUT ?= $(LUT_OUTPUT)
+
+# Simulation features don't need shader definitions.
+SHADER_FEATURES := $(filter-out AGE PROBABILITY SYMMETRY,$(FEATURE_LIST))
+SHADER_DEFINES := $(foreach feature,$(SHADER_FEATURES),$(hash)define MEEP_FEATURE_$(feature) 1\n)
 
 MOUSE_MODE ?= 0
 ifneq ($(words $(MOUSE_MODE)),1)
@@ -276,7 +287,7 @@ $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS): $(OBJ_DIR)/debug.flags
 
 lut: state/lut_gen.py
 	@mkdir -p $(dir $(LUT_OUTPUT))
-	$(PYTHON) $< "$(LUT_OUTPUT)" $(FLAGS)
+	$(PYTHON) $< "$(LUT_OUTPUT)" $(LUT_FLAGS)
 
 alpha-lut: $(ALPHA_LUT)
 
@@ -293,7 +304,6 @@ $(LUT_BENCH): tests/lut_bench.cu state/state.cu state/lut.cu extra/check.cu \
 		tests/lut_bench.cu state/state.cu state/lut.cu extra/check.cu
 
 lut-bench: $(LUT_BENCH)
-
 
 # World generation is a standalone Python tool and does not require CUDA.
 gen_world:
@@ -313,7 +323,7 @@ $(ALPHA_LUT): state/lut_gen_alpha.py
 
 $(LUT): state/lut_gen.py
 	@mkdir -p $(dir $@)
-	$(PYTHON) $< $@
+	$(PYTHON) $< "$@" $(LUT_FLAGS)
 
 # -MMD and -MP track header deps
 $(OBJ_DIR)/%.o: %.cpp
@@ -360,10 +370,11 @@ $(FORMAT_CU_TARGETS): format/%.cu: %.cu
 help:
 	@echo "Targets:"
 	@echo "  all                 build $(TARGET) (default)"
-	@echo "  run                 build and run $(TARGET) with the alpha LUT (ARGS can override --lut)"
-	@echo "  lut                 generate LUT; optional targets: age prob sym"
+	@echo "  run                 build and run $(TARGET) with the selected LUT"
+	@echo "  lut                 generate LUT selected by FEATURES"
 	@echo "  alpha-lut           generate/update $(ALPHA_LUT) from the alpha rules (no CUDA needed)"
-	@echo "  new-lut             generate/update $(LUT) from the new rules (no CUDA needed)"
+	@echo "  new-lut             generate/update $(LUT) from the current feature settings"
+	@echo "  lut-bench           build the standalone simulation benchmark"
 	@echo "  gen_world           generate a world with ARGS='ELEMENT [OUTPUT]' or '--json INPUT [OUTPUT]'"
 	@echo "  test-mouse          run host mouse input/default checks (no CUDA or display needed)"
 	@echo "  <test-name>         build tests/<test-name>.cpp into $(OBJ_DIR)/$(TEST_DIR)/<test-name>"
@@ -393,7 +404,10 @@ help:
 	@echo '  ARGS="..."          arguments passed to run and run-<test-name>'
 	@echo "  RUNNER=$(RUNNER)  valgrind | compute-sanitizer | ncu | nsys | gdb | address | thread"
 	@echo "  DEBUG=$(DEBUG)            available levels: $(DEBUG_LEVELS)"
-	@echo "  FEATURES=$(FEATURES)    comma-separated feature names (e.g. FOO,BAR)"
+	@echo "  FEATURES=$(FEATURES)    comma-separated rendering and simulation features"
+	@echo "                         simulation: AGE,PROBABILITY,SYMMETRY"
+	@echo "                         FEATURES= disables all optional features"
+	@echo "  LUT=$(LUT)             selected LUT path (defaults to the feature-specific file)"
 	@echo "  MOUSE_MODE=$(MOUSE_MODE)        0: X11, 1: WSL, 2: Xpra"
 	@echo "  RENDERER=$(RENDERER)       CUDA | GL (selects render/ or renderGL/)"
 	@echo "  FORCE_GLX=$(FORCE_GLX)       1: use GLX without trying EGL"
@@ -426,7 +440,4 @@ clean:
 # Preserve compiled intermediates, but let missing runtime data be regenerated.
 .SECONDARY: $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS) $(TEST_CPP_TARGETS) $(TEST_CU_TARGETS)
 
-.PHONY: all run lut age prob sym alpha-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean lut-bench
-
-age prob sym:
-	@:
+.PHONY: all run lut alpha-lut new-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean lut-bench

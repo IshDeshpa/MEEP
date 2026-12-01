@@ -10,6 +10,23 @@
 using FaceETile = std::uint16_t;
 using AgeLUTEntry = std::uint32_t;
 
+#ifndef MEEP_FEATURE_AGE
+#define MEEP_FEATURE_AGE 0
+#endif
+
+#ifndef MEEP_FEATURE_PROBABILITY
+#define MEEP_FEATURE_PROBABILITY 0
+#endif
+
+#ifndef MEEP_FEATURE_SYMMETRY
+#define MEEP_FEATURE_SYMMETRY 0
+#endif
+
+#if MEEP_FEATURE_PROBABILITY
+#error "Probability support is not implemented yet"
+#endif
+
+
 #ifndef MEEP_SRC_DIR
 #define MEEP_SRC_DIR "src"
 #endif

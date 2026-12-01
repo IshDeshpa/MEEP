@@ -1,6 +1,7 @@
 #include "lut.hpp"
 #include "state.hpp"
 #include "extra/check.hpp"
+#include <cstdint>
 #include <stdexcept>
 #include <cuda_runtime.h>
 #include <fstream>
@@ -34,8 +35,18 @@ LUT::LUT(const char* f) : d_lut(nullptr), d_age_lut(nullptr), symmetry(false), a
             "LUT file has incorrect size: " + path.string());
     }
 
-    const std::size_t bytes =
-        static_cast<std::size_t>(file_bytes);
+    if (age != (MEEP_FEATURE_AGE != 0)) {
+        throw std::runtime_error(
+            "LUT age format does not match this build's AGE setting");
+    }
+
+    if (symmetry != (MEEP_FEATURE_SYMMETRY != 0)) {
+        throw std::runtime_error(
+            "LUT symmetry format does not match this build's SYM setting");
+    }
+
+    const uint32_t bytes =
+        static_cast<uint32_t>(file_bytes);
 
     std::ifstream file(path, std::ios::binary);
     if (!file) {
@@ -85,9 +96,9 @@ DeviceLUTView LUT::deviceView() const {
 MEEP_HOST_DEVICE
 FaceETile DeviceLUTView::lookup(FaceETile index) {
     // Preserve the naive direct lookup.
-    if (!symmetry) {
+    #if !MEEP_FEATURE_SYMMETRY
         return lut[index];
-    }
+    #else
 
     constexpr unsigned mask = LUT_ELEMENT_COUNT - 1;
     constexpr unsigned bits = ELEMENT_ID_BITS;
@@ -125,15 +136,15 @@ FaceETile DeviceLUTView::lookup(FaceETile index) {
         ((output & cell2) >> bits) |
         ((output & cell3) << bits)
     );
+    #endif
 }
 
 MEEP_HOST_DEVICE
 AgeLUTEntry DeviceLUTView::lookupAge(FaceETile index) {
     // Full age-enabled table: direct lookup.
-    if (!symmetry) {
+    #if !MEEP_FEATURE_SYMMETRY
         return age_lut[index];
-    }
-
+    #else
     constexpr unsigned mask = LUT_ELEMENT_COUNT - 1;
     constexpr unsigned bits = ELEMENT_ID_BITS;
 
@@ -197,6 +208,7 @@ AgeLUTEntry DeviceLUTView::lookupAge(FaceETile index) {
 
     return AgeLUTEntry{mirrored_elements}
          | (mirrored_origins << FACE_ELEMENT_BITS);
+    #endif
 }
 
 __host__ __device__
