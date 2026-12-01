@@ -24,8 +24,8 @@ def parseArgs():
 
     args = parser.parse_args()
 
-    if args.age or args.prob:
-        parser.error("age and prob not implem yet :(")
+    if args.prob:
+        parser.error("prob not implem yet :(")
 
     return args
 
@@ -133,6 +133,19 @@ rules = {
     Elem.VOID: {}
 }
 
+RESET_AGE = -1
+
+CELLS_PER_FACE = 4
+
+# Origins 0–3 identify input cells; 4 means reset age.
+RESET_ORIGIN_CODE = CELLS_PER_FACE
+ORIGIN_BITS = RESET_ORIGIN_CODE.bit_length()  # 3 bits
+ORIGIN_MASK = (1 << ORIGIN_BITS) - 1
+
+ELEMENT_ID_BITS = 4
+FACE_ELEMENT_BITS = CELLS_PER_FACE * ELEMENT_ID_BITS
+FACE_ELEMENT_MASK = (1 << FACE_ELEMENT_BITS) - 1
+
 # -----------
 # logic for creating the luts
 # -----------
@@ -175,24 +188,35 @@ def chooseEmission(elems):
     return min(candidates)  # choose the first one in case of a tie
 
 
-def applyGravity(elems):
+def applyGravity(elems, origins=None):
     outputs = elems.copy()
-    moved = [False] * 4
-    
-    for top, bottom in ((0,2), (1,3)):
+    moved = [False] * len(elems)
+
+    for top, bottom in ((0, 2), (1, 3)):
         top_p = properties.get(outputs[top], reserved_properties)
         bot_p = properties.get(outputs[bottom], reserved_properties)
 
-        if (top_p["movable"]
-                and bot_p["movable"]
-                and top_p["density"] > bot_p["density"]):
-            outputs[top], outputs[bottom] = outputs[bottom], outputs[top]
+        if (
+            top_p["movable"]
+            and bot_p["movable"]
+            and top_p["density"] > bot_p["density"]
+        ):
+            outputs[top], outputs[bottom] = (
+                outputs[bottom], outputs[top]
+            )
+
+            # Age follows the swapped cells.
+            if origins is not None:
+                origins[top], origins[bottom] = (
+                    origins[bottom], origins[top]
+                )
+
             moved[top] = True
-            moved[bottom] = True     
+            moved[bottom] = True
 
     return outputs, moved
 
-def diagonalFlow(elems, moved):
+def diagonalFlow(elems, moved, origins=None):
     outputs = elems.copy()
     hasMoved = moved.copy()
 
@@ -225,6 +249,9 @@ def diagonalFlow(elems, moved):
             outputs[diagonal], outputs[source]
         )
 
+        if origins is not None:
+            origins[source], origins[diagonal] = (origins[diagonal], origins[source])   
+
         hasMoved[source] = True
         hasMoved[diagonal] = True
 
@@ -246,47 +273,73 @@ neighbours = (
     (1,2)
 )
 
-def evalTile(tile):
+def evalTile(tile, with_age=False):
     original = decodeTile(tile)
-    moved = [False] * 4
-    g_original, moved = applyGravity(original)
-    g_original, moved = diagonalFlow(g_original, moved)
+
+    # track original pos of the original input
+    origins = list(range(len(original)))
+
+    g_original, moved = applyGravity(original, origins)
+    g_original, moved = diagonalFlow(g_original, moved, origins)
 
     output = g_original.copy()
     used = moved.copy()
 
-    for i in range(4):
+    # Reactions: moved cells cannot participate.
+    for i in range(len(output)):
         if used[i]:
             continue
 
         for j in neighbours[i]:
             if used[j]:
                 continue
+
             result_i = react(g_original[i], g_original[j])
             result_j = react(g_original[j], g_original[i])
 
-            if result_i != g_original[i] or result_j != g_original[j]:
+            changed_i = result_i != g_original[i]
+            changed_j = result_j != g_original[j]
+
+            if changed_i or changed_j:
                 output[i] = result_i
                 output[j] = result_j
+
+                # Only cells that become new elements reset age.
+                if changed_i:
+                    origins[i] = RESET_AGE
+                if changed_j:
+                    origins[j] = RESET_AGE
+
                 used[i] = True
                 used[j] = True
                 break
 
+    # Newly emitted cells start at age zero.
     if Elem.EMITTER in g_original:
         emission = chooseEmission(g_original)
+
         if emission is not None:
-            for k in range(4):
+            for k in range(len(output)):
                 if g_original[k] == Elem.AIR:
                     output[k] = emission
+                    origins[k] = RESET_AGE
 
+    # Void takes precedence over reactions and emission.
     if Elem.VOID in g_original:
-        for k in range(4):
+        for k in range(len(output)):
             if g_original[k] not in debug:
+                if output[k] != Elem.AIR:
+                    origins[k] = RESET_AGE
+
                 output[k] = Elem.AIR
 
-    
+    encoded = encodeTile(output)
 
-    return encodeTile(output)
+    if with_age:
+        return encoded, origins
+
+    # Existing generators still receive the same integer format.
+    return encoded
 
 # -----------
 # symmetry optimization for lut
@@ -306,6 +359,70 @@ def canonTile(tile):
 def canShareMirror(tile):
     return ( evalTile(mirrorTile(tile)) == mirrorTile(evalTile(tile)) )
 
+
+# -----------
+# age stuff, anything to do with 'origins' has to do with age 
+# -----------
+
+def packOrigins(origins):
+    packed = 0
+
+    for position, origin in enumerate(origins):
+        code = RESET_ORIGIN_CODE if origin == RESET_AGE else origin
+
+        if not 0 <= code <= RESET_ORIGIN_CODE:
+            raise ValueError(f"Invalid origin: {origin}")
+
+        packed |= code << (position * ORIGIN_BITS)
+
+    return packed
+
+
+def unpackOrigins(packed):
+    origins = []
+
+    for position in range(CELLS_PER_FACE):
+        code = (packed >> (position * ORIGIN_BITS)) & ORIGIN_MASK
+
+        if code > RESET_ORIGIN_CODE:
+            raise ValueError(f"Invalid origin code: {code}")
+
+        origins.append(
+            RESET_AGE if code == RESET_ORIGIN_CODE else code
+        )
+
+    return origins
+
+def packAgeEntry(output, origins): 
+    return output | (packOrigins(origins) << FACE_ELEMENT_BITS)
+
+def unpackAgeEntry(entry):
+    output = entry & FACE_ELEMENT_MASK
+    origins = unpackOrigins(entry >> FACE_ELEMENT_BITS)
+
+    return output, origins
+
+MIRROR_POSITIONS = (1, 0, 3, 2)
+
+
+def mirrorAgeEntry(entry):
+    output, origins = unpackAgeEntry(entry)
+
+    mirrored_origins = []
+
+    for position in MIRROR_POSITIONS:
+        origin = origins[position]
+
+        if origin == RESET_AGE:
+            mirrored_origins.append(RESET_AGE)
+        else:
+            mirrored_origins.append(MIRROR_POSITIONS[origin])
+
+    return packAgeEntry(
+        mirrorTile(output),
+        mirrored_origins,
+    )
+
 # -----------
 # stuff for creating the file and helpers for printing
 # -----------
@@ -323,22 +440,29 @@ def printTile(tile):
     print(f"{int(elems[0])} {int(elems[1])}")
     print(f"{int(elems[2])} {int(elems[3])}")
 
-def generateLUT():
+def generateLUT(with_age=False):
     outputs = []
+
     for tile in range(0x10000):
-        outputs.append(evalTile(tile))
+        if with_age:
+            output, origins = evalTile(tile, with_age=True)
+            outputs.append(packAgeEntry(output, origins))
+        else:
+            outputs.append(evalTile(tile))
+
     return outputs
 
-def writeLUT(outputs, filename):
+def writeLUT(outputs, filename, entry_bytes=2):
     with open(filename, "wb") as file:
         for output in outputs:
-            file.write(output.to_bytes(2, byteorder="little")) # x86 little endian
+            file.write(output.to_bytes(entry_bytes, byteorder="little"))
 
-def readLUT(filename, expected_entries):
+
+def readLUT(filename, expected_entries, entry_bytes=2):
     with open(filename, "rb") as file:
         data = file.read()
 
-    expected_bytes = expected_entries * 2
+    expected_bytes = expected_entries * entry_bytes
 
     if len(data) != expected_bytes:
         raise ValueError(
@@ -346,10 +470,9 @@ def readLUT(filename, expected_entries):
         )
 
     return [
-        int.from_bytes(data[i:i + 2], byteorder="little")
-        for i in range(0, len(data), 2)
+        int.from_bytes(data[i:i + entry_bytes], byteorder="little")
+        for i in range(0, len(data), entry_bytes)
     ]
-
 # -----------
 # makes the symmetrical lut
 # -----------
@@ -373,13 +496,14 @@ def symmetryIndex(tile):
     return index, was_mirrored
 
 
-def generateSymLUT(outputs):
+def generateSymLUT(outputs, with_age=False):
+    mirror_entry = mirrorAgeEntry if with_age else mirrorTile
     compact = [None] * SYMMETRY_ENTRY_COUNT
 
     for tile, output in enumerate(outputs):
         index, was_mirrored = symmetryIndex(tile)
         if was_mirrored:
-            output = mirrorTile(output)
+            output = mirror_entry(output)
         if compact[index] is None:
             compact[index] = output
         elif compact[index] != output:
@@ -388,7 +512,8 @@ def generateSymLUT(outputs):
     assert all(output is not None for output in compact)
     return compact
     
-def verifySymmetryLUT(outputs, compact):
+def verifySymmetryLUT(outputs, compact, with_age=False):
+    mirror_entry = mirrorAgeEntry if with_age else mirrorTile
     for tile, expected in enumerate(outputs):
         index, was_mirrored = symmetryIndex(tile)
 
@@ -396,7 +521,7 @@ def verifySymmetryLUT(outputs, compact):
 
         # Restore the original input's orientation.
         if was_mirrored:
-            actual = mirrorTile(actual)
+            actual = mirror_entry(actual)
 
         assert actual == expected, (
             f"Reconstruction failed for tile 0x{tile:04X}: "
@@ -407,24 +532,67 @@ def verifySymmetryLUT(outputs, compact):
  
 def main():
     args = parseArgs()
-    outputs = generateLUT()
+    outputs = generateLUT(with_age=args.age)
 
     if args.sym:
-        stored_outputs = generateSymLUT(outputs)
-        verifySymmetryLUT(outputs, stored_outputs)
+        stored_outputs = generateSymLUT(outputs, with_age=args.age)
+        verifySymmetryLUT(
+            outputs, stored_outputs, with_age=args.age
+        )
     else:
         stored_outputs = outputs
 
-    writeLUT(stored_outputs, args.output)
+    entry_bytes = 4 if args.age else 2
 
-    loaded = readLUT(args.output, len(stored_outputs))
+    writeLUT(stored_outputs, args.output, entry_bytes)
+
+    loaded = readLUT(
+        args.output, len(stored_outputs), entry_bytes
+    )
     assert loaded == stored_outputs
 
     print(f"Mode: {'symmetry' if args.sym else 'full'}")
+    print(f"Age metadata: {args.age}")
     print(f"Entries: {len(stored_outputs)}")
-    print(f"Bytes: {len(stored_outputs) * 2}")
+    print(f"Bytes: {len(stored_outputs) * entry_bytes}")
     print(f"Written to: {args.output}")
     print("Binary round-trip check passed.")
 
+    tile = encodeTile([
+    Elem.WATER, Elem.BLOCK,
+    Elem.AIR,   Elem.BLOCK,
+    ])
+
+    input_ages = [5, 0, 2, 0]
+
+    output, origins = evalTile(tile, with_age=True)
+
+    # Simulate applying the metadata, without incrementing ages yet.
+    output_ages = [
+        0 if origin == RESET_AGE else input_ages[origin]
+        for origin in origins
+    ]
+
+    print("\nBefore: element(age)")
+    before = decodeTile(tile)
+    for row in (0, 2):
+        print(" | ".join(
+            f"{before[i].name}({input_ages[i]})"
+            for i in (row, row + 1)
+        ))
+
+    print("\nAfter: element(age)")
+    after = decodeTile(output)
+    for row in (0, 2):
+        print(" | ".join(
+            f"{after[i].name}({output_ages[i]})"
+            for i in (row, row + 1)
+        ))
+
+    print(f"\nOrigins: {origins}")
+
+
 if __name__ == "__main__":
     main()
+
+

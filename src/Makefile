@@ -4,6 +4,7 @@ OBJ_DIR  := build
 PYTHON   ?= python3
 # Shared by normal/debug builds; this is generated data, not an object file.
 ALPHA_LUT := build/lut_alpha.bin
+LUT ?= build/lut.bin
 # Optional generator switches: --age --prob --sym
 FLAGS := $(if $(filter age,$(MAKECMDGOALS)),--age) \
          $(if $(filter prob,$(MAKECMDGOALS)),--prob) \
@@ -281,6 +282,19 @@ alpha-lut: $(ALPHA_LUT)
 
 new-lut: $(LUT)
 
+# Standalone simulation benchmark.
+LUT_BENCH := $(OBJ_DIR)/bench/lut_bench
+
+$(LUT_BENCH): tests/lut_bench.cu state/state.cu state/lut.cu extra/check.cu \
+             state/state.hpp state/lut.hpp config.hpp extra/check.hpp extra/cuda_compat.hpp \
+             $(OBJ_DIR)/debug.flags
+	@mkdir -p $(dir $@)
+	$(NVCC) $(NVCCFLAGS) -lineinfo -o $@ \
+		tests/lut_bench.cu state/state.cu state/lut.cu extra/check.cu
+
+lut-bench: $(LUT_BENCH)
+
+
 # World generation is a standalone Python tool and does not require CUDA.
 gen_world:
 	$(PYTHON) tests/gen_world.py $(ARGS)
@@ -347,7 +361,7 @@ help:
 	@echo "Targets:"
 	@echo "  all                 build $(TARGET) (default)"
 	@echo "  run                 build and run $(TARGET) with the alpha LUT (ARGS can override --lut)"
-	@echo "  lut                 generate LUT; FLAGS="--age --prob --sym" selects features"
+	@echo "  lut                 generate LUT; optional targets: age prob sym"
 	@echo "  alpha-lut           generate/update $(ALPHA_LUT) from the alpha rules (no CUDA needed)"
 	@echo "  new-lut             generate/update $(LUT) from the new rules (no CUDA needed)"
 	@echo "  gen_world           generate a world with ARGS='ELEMENT [OUTPUT]' or '--json INPUT [OUTPUT]'"
@@ -412,7 +426,7 @@ clean:
 # Preserve compiled intermediates, but let missing runtime data be regenerated.
 .SECONDARY: $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS) $(TEST_CPP_TARGETS) $(TEST_CU_TARGETS)
 
-.PHONY: all run lut age prob sym alpha-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean 
+.PHONY: all run lut age prob sym alpha-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean lut-bench
 
 age prob sym:
 	@:

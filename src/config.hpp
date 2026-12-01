@@ -9,8 +9,8 @@ constexpr float CAMERA_Z_NEAR = 0.1F;
 constexpr float CAMERA_Z_FAR = 1000.0F;
 constexpr float CAMERA_FOV_DEG = 60.0F;
 
-constexpr int SCREEN_WIDTH = 800;
-constexpr int SCREEN_HEIGHT = 600;
+constexpr int SCREEN_WIDTH = 1920;
+constexpr int SCREEN_HEIGHT = 1080;
 
 constexpr float WORLD_TICK_RATE = 1.0F;
 constexpr float RENDER_TICK_RATE = 60.0F;

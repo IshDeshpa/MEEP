@@ -346,25 +346,57 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     // TODO: swap buffers after completion. LUT calls are still placeholders.
 }
 
+__device__ static CubeTile stateTransition(
+    DeviceLUTView lut,
+    CubeTile tile,
+    size_t face_phase) {
 
-__device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, size_t face_phase) {
-    CubeTile next_tile = tile; // Keep reserved state bits initialized.
-    FaceETile face_0, face_1;
+    CubeTile next_tile = tile;
 
-    if (face_phase == 0) { // x faces
-        face_0 = packFace(tile, 2, 3, 0, 1);
-        face_1 = packFace(tile, 6, 7, 4, 5);
-        face_0 = lut.lookup(face_0);
-        face_1 = lut.lookup(face_1);
-        unpackFace(face_0, next_tile, 2, 3, 0, 1);
-        unpackFace(face_1, next_tile, 6, 7, 4, 5);
-    } else {              // z faces
-        face_0 = packFace(tile, 3, 7, 1, 5);
-        face_1 = packFace(tile, 2, 6, 0, 4);
-        face_0 = lut.lookup(face_0);
-        face_1 = lut.lookup(face_1);
-        unpackFace(face_0, next_tile, 3, 7, 1, 5);
-        unpackFace(face_1, next_tile, 2, 6, 0, 4);
+    if (face_phase == 0) { // X faces
+        const FaceETile face_0 = packFace(tile, 2, 3, 0, 1);
+        const FaceETile face_1 = packFace(tile, 6, 7, 4, 5);
+
+        if (lut.age) {
+            unpackAgeFace(
+                lut.lookupAge(face_0),
+                tile, next_tile, 2, 3, 0, 1);
+
+            unpackAgeFace(
+                lut.lookupAge(face_1),
+                tile, next_tile, 6, 7, 4, 5);
+        } else {
+            // Preserve the existing no-age behavior.
+            unpackFace(
+                lut.lookup(face_0),
+                next_tile, 2, 3, 0, 1);
+
+            unpackFace(
+                lut.lookup(face_1),
+                next_tile, 6, 7, 4, 5);
+        }
+    } else { // Z faces
+        const FaceETile face_0 = packFace(tile, 3, 7, 1, 5);
+        const FaceETile face_1 = packFace(tile, 2, 6, 0, 4);
+
+        if (lut.age) {
+            unpackAgeFace(
+                lut.lookupAge(face_0),
+                tile, next_tile, 3, 7, 1, 5);
+
+            unpackAgeFace(
+                lut.lookupAge(face_1),
+                tile, next_tile, 2, 6, 0, 4);
+        } else {
+            unpackFace(
+                lut.lookup(face_0),
+                next_tile, 3, 7, 1, 5);
+
+            unpackFace(
+                lut.lookup(face_1),
+                next_tile, 2, 6, 0, 4);
+        }
     }
+
     return next_tile;
 }
