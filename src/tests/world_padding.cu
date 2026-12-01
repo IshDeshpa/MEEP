@@ -21,24 +21,22 @@ std::vector<Cell> download(const Cell* buffer, size_t count) {
     return result;
 }
 
-__global__ void exerciseTileView(DeviceWorldView buffers,
-                                   std::ptrdiff_t x, std::ptrdiff_t y,
-                                   std::ptrdiff_t z) {
-    CubeTile tile = buffers.readTile(x, y, z);
+__global__ void exerciseTileView(DeviceWorldView buffers, Coord origin) {
+    CubeTile tile = buffers.readTile(origin);
     for (unsigned c = 0; c < 8; ++c) {
         tile.cells[c].elem = static_cast<Element>(
             (static_cast<unsigned>(tile.cells[c].elem) + 1) & 15);
         tile.cells[c].state = (tile.cells[c].state + c + 1) & 15;
     }
-    buffers.writeTile(Coord(x, y, z), tile);
+    buffers.writeTile(origin, tile);
 }
 
 void checkTileHelpers(WorldState& world, const std::vector<Cell>& source) {
-    const std::ptrdiff_t origins[][3] = {
+    const Coord origins[] = {
         {-1, -1, -1}, {0, 0, 0},
-        {static_cast<std::ptrdiff_t>(world.n) - 1,
-         static_cast<std::ptrdiff_t>(world.m) - 1,
-         static_cast<std::ptrdiff_t>(world.k) - 1}};
+        {static_cast<int>(world.n) - 1,
+         static_cast<int>(world.m) - 1,
+         static_cast<int>(world.k) - 1}};
     const size_t bytes = source.size() * sizeof(Cell);
     for (const auto& origin : origins) {
         auto expected = source;
@@ -57,8 +55,7 @@ void checkTileHelpers(WorldState& world, const std::vector<Cell>& source) {
 
         CUDA_CHECK(cudaMemcpy(world.d_next, source.data(), bytes,
                               cudaMemcpyHostToDevice));
-        exerciseTileView<<<1, 1>>>(world.device_view,
-                                     origin[0], origin[1], origin[2]);
+        exerciseTileView<<<1, 1>>>(world.device_view, origin);
         CUDA_CHECK(cudaGetLastError());
         world.waitForTick();
         const auto actual = download(world.d_next, source.size());

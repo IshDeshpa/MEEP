@@ -75,12 +75,6 @@ WorldState::WorldState(std::tuple<size_t, size_t, size_t> dims)
     n_pad = n + 2;
     m_pad = m + 2;
     k_pad = k + 2;
-    const size_t max_coordinate =
-        static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max());
-    if (n_pad > max_coordinate || m_pad > max_coordinate ||
-        k_pad > max_coordinate) {
-        throw std::overflow_error("Padded dimensions exceed signed coordinate range");
-    }
     if (n_pad > max / m_pad ||
         n_pad * m_pad > max / k_pad ||
         n_pad * m_pad * k_pad > max / sizeof(Cell)) {
@@ -215,16 +209,15 @@ WorldState::~WorldState() {
 }
 
 size_t WorldState::index(size_t x, size_t y, size_t z) const {
-    return device_view.index(static_cast<std::ptrdiff_t>(x),
-                              static_cast<std::ptrdiff_t>(y),
-                              static_cast<std::ptrdiff_t>(z));
+    return device_view.index(x, y, z);
 }
 
 size_t WorldState::index(Coord c) const {
     if (c.x < -1 || c.y < -1 || c.z < -1 ||
-        static_cast<std::ptrdiff_t>(c.x) > static_cast<std::ptrdiff_t>(n) ||
-        static_cast<std::ptrdiff_t>(c.y) > static_cast<std::ptrdiff_t>(m) ||
-        static_cast<std::ptrdiff_t>(c.z) > static_cast<std::ptrdiff_t>(k)) {
+        // The constructor caps n, m, k at INT_MAX - 2, so these casts are exact.
+        c.x > static_cast<int>(n) ||
+        c.y > static_cast<int>(m) ||
+        c.z > static_cast<int>(k)) {
         throw std::out_of_range("Cell coordinate is outside the padded world");
     }
     return device_view.index(c.x, c.y, c.z);
@@ -499,9 +492,9 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     const size_t tx = tile_id / (tiles_z * tiles_y);
 
     // Partition origins are padded coordinates; expose visible-world origins.
-    const auto x = static_cast<std::ptrdiff_t>(2 * tx + tile_phase) - 1;
-    const auto y = static_cast<std::ptrdiff_t>(2 * ty + tile_phase) - 1;
-    const auto z = static_cast<std::ptrdiff_t>(2 * tz + tile_phase) - 1;
+    const Coord origin(static_cast<int>(2 * tx + tile_phase) - 1,
+                       static_cast<int>(2 * ty + tile_phase) - 1,
+                       static_cast<int>(2 * tz + tile_phase) - 1);
 
 #ifdef MEEP_FEATURE_DIRTY
     uint32_t* dirty_next = tile_phase == 0 ? buffers.phase0_dirty_next : buffers.phase1_dirty_next;
@@ -509,14 +502,14 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     const bool active = buffers.checkTileDirty(tile_id);
 #endif
 
-    const CubeTile tile = buffers.readTile(x, y, z);
+    const CubeTile tile = buffers.readTile(origin);
 #ifdef MEEP_FEATURE_DIRTY
     const CubeTile next_tile = active ? stateTransition(lut, tile, face_phase) : tile;
 #else
     const CubeTile next_tile = stateTransition(lut, tile, face_phase);
 #endif
     // Sleeping tiles still carry their complete Cell state into the next buffer.
-    buffers.writeTile(x, y, z, next_tile);
+    buffers.writeTile(origin, next_tile);
 
 #ifdef MEEP_FEATURE_DIRTY
     const bool dirty = next_tile != tile;
