@@ -288,6 +288,32 @@ reference. Each tick waits and calls production swapBuffers. RTX 2070
 verification and Compute Sanitizer memcheck passed with zero errors/leaks.
 This establishes blank-world stability, not nonblank material behavior.
 
+### Tile-major storage (`MEEP_FEATURE_TILEMAJOR`, opt-in)
+
+The default layout is row-major padded (z fastest), so one tile spans four rows.
+With `FEATURES=...,TILEMAJOR`, `curr`/`next` are replaced by one buffer per tile
+phase, `tiles[p]`. Tile t of phase p owns bytes [8t, 8t+8) in cell order c.
+- The first tick of a phase (x faces) gathers each p-tile from `tiles[p^1]`
+  (source byte 7-c of q-tiles t-q and t+p per axis) and writes 8 contiguous
+  bytes.
+- The second tick (z faces) runs in place with one 64-bit load/store.
+- `swapBuffers` publishes `live_phase` instead of swapping pointers.
+- `readCell` takes the live buffer if that phase covers the cell, otherwise the
+  other buffer, so renderer kernels are unchanged.
+- Shell cells covered by only one phase are gathered from the tile's own
+  previous bytes, so LUTs that move BLOCK still match the CPU reference. Shell
+  edges and corners in no tile of either phase are never simulated.
+- With `DIRTY`, inactive tiles skip both ticks entirely; no carry-forward copy
+  is needed.
+
+Ticker indices (DeviceWorldView dimensions, tile ids, kernel parameters) are
+`uint32_t` in every build, because GPUs have no 64-bit integer divide. The
+constructor rejects padded worlds over 2^32 cells.
+
+`run-world_dirty` compares against the full CPU reference in TILEMAJOR builds,
+with or without DIRTY. Design, measurements and lessons:
+`experiments/tick_ncu/TILEMAJOR_PLAN.md`.
+
 ## Thread and tile coordinate mapping
 
 The diagram's zero-indexed local labels are `c = 4*dx + 2*dy + dz`.

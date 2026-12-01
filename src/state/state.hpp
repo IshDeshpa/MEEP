@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <tuple>
 #include <type_traits>
+#include <vector>
 #include <glm/vec3.hpp>
 
 using dim = std::size_t;
@@ -26,15 +27,16 @@ struct Cell {
   std::uint8_t state: 4;
 };
 
-#ifdef MEEP_FEATURE_DIRTY
+#if defined(MEEP_FEATURE_DIRTY) || defined(MEEP_FEATURE_TILEMAJOR)
 struct alignas(8) CubeTile {
   Cell cells[8];
-
+#ifdef MEEP_FEATURE_DIRTY
   // Equality compares material IDs only; reserved state bits are ignored.
   MEEP_HOST_DEVICE
   bool operator==(const CubeTile& other) const noexcept;
   MEEP_HOST_DEVICE
   bool operator!=(const CubeTile& other) const noexcept;
+#endif
 };
 #else
 struct CubeTile { Cell cells[8]; };
@@ -42,10 +44,20 @@ struct CubeTile { Cell cells[8]; };
 static_assert(sizeof(Cell) == 1);
 static_assert(sizeof(CubeTile) == 8 * sizeof(Cell));
 
+// Ticker-side indices are 32-bit: GPUs have no hardware 64-bit integer divide,
+// and WorldState guarantees every padded cell index fits in uint32_t.
 struct DeviceWorldView {
+#ifdef MEEP_FEATURE_TILEMAJOR
+  // One buffer per tile phase. Tile t of phase p owns bytes [8t, 8t+8), cell
+  // order (dx<<2)|(dy<<1)|dz. Ticks of phase p update tiles[p]; the first tick
+  // of a phase gathers from tiles[p^1]. live_phase names the newest buffer.
+  Cell* tiles[2];
+  std::uint32_t live_phase;
+#else
   const Cell* curr;
   Cell* next;
-  std::size_t n_pad, m_pad, k_pad;
+#endif
+  std::uint32_t n_pad, m_pad, k_pad;
 #ifdef MEEP_FEATURE_DIRTY
   uint32_t* active;
   uint32_t* phase0_dirty_next;
@@ -53,36 +65,59 @@ struct DeviceWorldView {
 
   // Read frozen activity; overlap gathering belongs to the activity kernel.
   MEEP_HOST_DEVICE
-  bool checkTileDirty(size_t tile_id) const noexcept;
+  bool checkTileDirty(std::uint32_t tile_id) const noexcept;
 #endif
 
-  MEEP_HOST_DEVICE std::size_t visibleN() const noexcept { return n_pad - 2; }
-  MEEP_HOST_DEVICE std::size_t visibleM() const noexcept { return m_pad - 2; }
-  MEEP_HOST_DEVICE std::size_t visibleK() const noexcept { return k_pad - 2; }
-  MEEP_HOST_DEVICE std::size_t size() const noexcept {
+  MEEP_HOST_DEVICE std::uint32_t tilesX(std::uint32_t phase) const noexcept { return (n_pad - phase) / 2; }
+  MEEP_HOST_DEVICE std::uint32_t tilesY(std::uint32_t phase) const noexcept { return (m_pad - phase) / 2; }
+  MEEP_HOST_DEVICE std::uint32_t tilesZ(std::uint32_t phase) const noexcept { return (k_pad - phase) / 2; }
+  MEEP_HOST_DEVICE std::uint32_t tileCount(std::uint32_t phase) const noexcept {
+    return tilesX(phase) * tilesY(phase) * tilesZ(phase);
+  }
+#ifdef MEEP_FEATURE_TILEMAJOR
+  // Padded coordinates -> byte offset in tiles[phase]. False for the padding
+  // cells that phase's tiles do not cover. Every visible cell is covered by both.
+  MEEP_HOST_DEVICE
+  bool tileMajorIndex(std::uint32_t phase, std::uint32_t xp, std::uint32_t yp,
+                      std::uint32_t zp, std::uint32_t& idx) const noexcept;
+  // Newest copy of a padded cell: the live buffer, else the other phase's
+  // buffer (the live phase never touches cells it does not cover). nullptr for
+  // shell edges/corners that no tile of either phase contains.
+  MEEP_HOST_DEVICE
+  Cell* locate(std::uint32_t xp, std::uint32_t yp, std::uint32_t zp,
+               std::uint32_t& idx) const noexcept;
+#endif
+
+  MEEP_HOST_DEVICE std::uint32_t visibleN() const noexcept { return n_pad - 2; }
+  MEEP_HOST_DEVICE std::uint32_t visibleM() const noexcept { return m_pad - 2; }
+  MEEP_HOST_DEVICE std::uint32_t visibleK() const noexcept { return k_pad - 2; }
+  MEEP_HOST_DEVICE std::uint32_t size() const noexcept {
     return visibleN() * visibleM() * visibleK();
   }
 
+  // Visible coordinates (-1 and the visible size address the padding shell)
+  // -> row-major padded index.
   MEEP_HOST_DEVICE
-  std::size_t index(std::size_t x, std::size_t y, std::size_t z) const noexcept;
+  std::uint32_t index(std::uint32_t x, std::uint32_t y, std::uint32_t z) const noexcept;
   MEEP_HOST_DEVICE
-  Coord coord(std::size_t ind) const noexcept {
-    const std::size_t visible_m = visibleM(), visible_k = visibleK();
-    return Coord(static_cast<int>(ind / (visible_m * visible_k)),
-                      static_cast<int>((ind / visible_k) % visible_m),
-                      static_cast<int>(ind % visible_k));
+  Coord coord(std::uint32_t ind) const noexcept {
+    const std::uint32_t visible_m = visibleM(), visible_k = visibleK();
+    const std::uint32_t row = ind / visible_k;
+    return Coord(static_cast<int>(row / visible_m),
+                 static_cast<int>(row % visible_m),
+                 static_cast<int>(ind % visible_k));
   }
-  MEEP_HOST_DEVICE Cell readCell(std::size_t x, std::size_t y,
-                                 std::size_t z) const noexcept;
+  MEEP_HOST_DEVICE Cell readCell(std::uint32_t x, std::uint32_t y,
+                                 std::uint32_t z) const noexcept;
   MEEP_HOST_DEVICE Cell readCell(Coord c) const noexcept;
-  MEEP_HOST_DEVICE CubeTile readTile(std::size_t x, std::size_t y,
-                                     std::size_t z) const noexcept;
+  MEEP_HOST_DEVICE CubeTile readTile(std::uint32_t x, std::uint32_t y,
+                                     std::uint32_t z) const noexcept;
   MEEP_HOST_DEVICE CubeTile readTile(Coord c) const noexcept;
-  MEEP_HOST_DEVICE void writeCell(std::size_t x, std::size_t y,
-                                  std::size_t z, Cell cell) const noexcept;
+  MEEP_HOST_DEVICE void writeCell(std::uint32_t x, std::uint32_t y,
+                                  std::uint32_t z, Cell cell) const noexcept;
   MEEP_HOST_DEVICE void writeCell(Coord c, Cell cell) const noexcept;
-  MEEP_HOST_DEVICE void writeTile(std::size_t x, std::size_t y,
-                                  std::size_t z, const CubeTile& tile) const noexcept;
+  MEEP_HOST_DEVICE void writeTile(std::uint32_t x, std::uint32_t y,
+                                  std::uint32_t z, const CubeTile& tile) const noexcept;
   MEEP_HOST_DEVICE void writeTile(Coord c, const CubeTile& tile) const noexcept;
 };
 static_assert(std::is_trivially_copyable_v<DeviceWorldView>);
@@ -90,9 +125,16 @@ static_assert(std::is_trivially_copyable_v<DeviceWorldView>);
 struct WorldState {
   dim n, m, k;
   std::size_t n_pad, m_pad, k_pad;
+  // Host mirror, always row-major padded (see paddedIndex).
   Cell* world;
+#ifdef MEEP_FEATURE_TILEMAJOR
+  Cell* d_tiles[2];
+  // Phase updated by the last updateWorld; published by swapBuffers.
+  std::uint32_t pending_phase;
+#else
   Cell* d_curr;
   Cell* d_next;
+#endif
   // Per-world view, refreshed whenever the GPU buffers change roles.
   DeviceWorldView device_view;
   cudaStream_t world_tick_stream;
@@ -117,11 +159,21 @@ struct WorldState {
   size_t unPaddedIndex(size_t x, size_t y, size_t z) const;
   size_t paddedIndex(size_t x, size_t y, size_t z) const;
   DeviceWorldView deviceView() const;
+  // Layout-independent transfers between the row-major host mirror and the GPU.
+  // uploadWorld copies `world` into every device buffer. downloadWorld returns
+  // the newest published state, row-major padded.
+  void uploadWorld();
+  void downloadWorld(std::vector<Cell>& out) const;
 #ifdef MEEP_FEATURE_DIRTY
   // Call on even ticks before updateWorld, including tick 0. No host wait.
   void updateActiveTiles(std::size_t tick);
 #endif
   void updateWorld(std::size_t tick, LUT& lut);
   void waitForTick();
+  // Publish the finished tick to device_view (swap, or the live tile phase).
   void swapBuffers();
+
+private:
+  // Frees every owned resource; safe on partially constructed objects.
+  void release() noexcept;
 };

@@ -35,16 +35,31 @@ std::vector<FaceETile> readRules(const std::filesystem::path& file_path) {
     return rules;
 }
 
-void checkBuffer(const Cell* buffer, const std::vector<Cell>& expected,
-                 const std::string& label) {
-    std::vector<Cell> actual(expected.size());
-    CUDA_CHECK(cudaMemcpy(actual.data(), buffer, actual.size() * sizeof(Cell),
-                          cudaMemcpyDeviceToHost));
+void checkCells(const std::vector<Cell>& actual, const std::vector<Cell>& expected,
+                const std::string& label) {
+    require(actual.size() == expected.size(), label + ": wrong cell count");
     for (size_t cell = 0; cell < actual.size(); ++cell) {
         require(actual[cell].elem == expected[cell].elem &&
                     actual[cell].state == expected[cell].state,
                 label + ": cell " + std::to_string(cell) + " changed");
     }
+}
+
+#ifndef MEEP_FEATURE_TILEMAJOR
+void checkBuffer(const Cell* buffer, const std::vector<Cell>& expected,
+                 const std::string& label) {
+    std::vector<Cell> actual(expected.size());
+    CUDA_CHECK(cudaMemcpy(actual.data(), buffer, actual.size() * sizeof(Cell),
+                          cudaMemcpyDeviceToHost));
+    checkCells(actual, expected, label);
+}
+#endif
+
+void checkLive(const WorldState& world, const std::vector<Cell>& expected,
+               const std::string& label) {
+    std::vector<Cell> actual;
+    world.downloadWorld(actual);
+    checkCells(actual, expected, label);
 }
 
 void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
@@ -72,8 +87,13 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
 
     LUT lut(file_path.c_str());
     WorldState world(n, m, k);
+#ifdef MEEP_FEATURE_TILEMAJOR
+    require(world.device_view.tiles[0] == world.d_tiles[0] &&
+                world.device_view.tiles[1] == world.d_tiles[1] &&
+#else
     require(world.device_view.curr == world.d_curr &&
                 world.device_view.next == world.d_next &&
+#endif
                 world.device_view.m_pad == world.m_pad &&
                 world.device_view.k_pad == world.k_pad,
             "Stored device view was not initialized");
@@ -99,27 +119,40 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
     }
     require(std::memcmp(world.world, expected.data(), buffer_bytes) == 0,
             "CPU world did not initialize blank");
+    checkLive(world, expected, "Initial world");
+#ifndef MEEP_FEATURE_TILEMAJOR
     checkBuffer(world.d_curr, expected, "Initial current buffer");
     checkBuffer(world.d_next, expected, "Initial next buffer");
     const Cell* original_current = world.d_curr;
+#endif
     for (size_t tick = 0; tick < ticks; ++tick) {
+#ifndef MEEP_FEATURE_TILEMAJOR
         // Expose skipped output writes; source world stays entirely blank.
         CUDA_CHECK(cudaMemcpy(world.d_next, poisoned.data(), buffer_bytes,
                               cudaMemcpyHostToDevice));
+#endif
 #ifdef MEEP_FEATURE_DIRTY
         if ((tick & 1) == 0) world.updateActiveTiles(tick);
 #endif
         world.updateWorld(tick, lut);
         world.waitForTick();
+#ifndef MEEP_FEATURE_TILEMAJOR
         checkBuffer(world.d_next, expected, "Output after tick " + std::to_string(tick));
         checkBuffer(world.d_curr, expected, "Input after tick " + std::to_string(tick));
+#endif
         // Exercise the production swap after GPU completion.
         world.swapBuffers();
+        checkLive(world, expected, "World after tick " + std::to_string(tick));
+#ifdef MEEP_FEATURE_TILEMAJOR
+        require(world.device_view.live_phase == ((tick >> 1) & 1),
+                "swapBuffers did not publish the updated tile phase");
+#else
         require(world.device_view.curr == world.d_curr &&
                     world.device_view.next == world.d_next,
                 "Stored device view did not follow buffer swap");
         require((world.d_curr == original_current) == ((tick & 1) != 0),
                 "Incorrect buffer parity");
+#endif
     }
     std::cout << "PASS: " << ticks << " ticks; AIR interior, BLOCK shell, zero state; "
               << "all output cells written; explicit swapBuffers calls\n";
