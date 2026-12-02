@@ -7,11 +7,9 @@
 #include <cstdio>
 #include <atomic>
 
-#ifdef MEEP_DEBUG
 #include <algorithm>
 #include <iterator>
 #include <mutex>
-#endif
 
 using namespace std::chrono;
 
@@ -40,6 +38,9 @@ public:
 
   void incAndWait(Clock::time_point start) {
     counter++;
+#ifdef MEEP_DEBUG
+    const auto work_time = Clock::now() - start;
+#endif
     const TickRate rate = ticks_per_second.load();
     if (rate > 0.0F) {
       const auto period = duration_cast<Clock::duration>(
@@ -47,21 +48,23 @@ public:
     
       Clock::time_point now = Clock::now();
       if(now < start + period) std::this_thread::sleep_until(start + period);
+#ifdef MEEP_DEBUG
       else {
         printf("%s tick overrun: %0.2f\n", this->name.c_str(),
                   std::chrono::duration<double>(now - (start + period)).count());
       }
+#endif
     }
-#ifdef MEEP_DEBUG
     {
       std::lock_guard lock(history_mutex);
       recent_tick_times[history_count % TICK_HIST] = Clock::now() - start;
+#ifdef MEEP_DEBUG
+      recent_work_times[history_count % TICK_HIST] = work_time;
+#endif
       ++history_count;
     }
-#endif
   }
 
-#ifdef MEEP_DEBUG
   double averageTPS(size_t interval) {
     std::lock_guard lock(history_mutex);
     Clock::duration total = Clock::duration::zero();
@@ -69,6 +72,21 @@ public:
     if (interval == 0) return 0.0;
     for (size_t i = 0; i < interval; i++) {
       total += recent_tick_times[(history_count - 1 - i) % std::size(recent_tick_times)];
+    }
+    const double seconds = std::chrono::duration<double>(total).count();
+    return seconds > 0.0 ? static_cast<double>(interval) / seconds : 0.0;
+  }
+
+#ifdef MEEP_DEBUG
+  // Estimate the achievable TPS from tick work time, excluding pacing sleep.
+  // Returns zero when there are no samples or their measured duration is zero.
+  double maxTPS(size_t interval) {
+    std::lock_guard lock(history_mutex);
+    Clock::duration total = Clock::duration::zero();
+    interval = std::min(interval, std::min(history_count, std::size(recent_work_times)));
+    if (interval == 0) return 0.0;
+    for (size_t i = 0; i < interval; i++) {
+      total += recent_work_times[(history_count - 1 - i) % std::size(recent_work_times)];
     }
     const double seconds = std::chrono::duration<double>(total).count();
     return seconds > 0.0 ? static_cast<double>(interval) / seconds : 0.0;
@@ -81,9 +99,10 @@ public:
 private:
   std::atomic<TickRate> ticks_per_second{TickRates::SIXTY_TPS};
 
-#ifdef MEEP_DEBUG
   std::mutex history_mutex;
   std::size_t history_count = 0;
   Clock::duration recent_tick_times[TICK_HIST]{};
+#ifdef MEEP_DEBUG
+  Clock::duration recent_work_times[TICK_HIST]{};
 #endif
 };

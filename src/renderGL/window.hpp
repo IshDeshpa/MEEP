@@ -35,7 +35,9 @@ public:
   void initGL();
   void shutdownGL();
   void bindFramebuffer();
-  void present(RendererGL &renderer);
+  void updateFrameSize();
+  std::pair<int, int> frameSize() const { return {frame_width, frame_height}; }
+  void present(RendererGL &renderer, double render_tps);
   // Call only while context initialization and shutdown are not running.
   bool isGLContextCurrent() const;
   bool usesCudaGLInterop() const { return cuda_gl_interop; }
@@ -73,7 +75,7 @@ private:
   bool grabInput();
   void releaseInput();
   void addSlider(std::function<void()> slider);
-  void drawSliders();
+  void drawSliders(double render_tps);
   template<typename T> static constexpr ImGuiDataType sliderType() {
     if constexpr (std::same_as<T, float>) return ImGuiDataType_Float;
     else if constexpr (std::same_as<T, double>) return ImGuiDataType_Double;
@@ -88,6 +90,11 @@ private:
 
   Display *disp = nullptr;
   int screen = 0;
+  std::mutex dimensions_mutex;
+  int window_width = 0;
+  int window_height = 0;
+  int frame_width = 0;
+  int frame_height = 0;
   Window window = 0;
   GC gc = nullptr;
   XImage *image = nullptr;
@@ -119,7 +126,7 @@ private:
   struct UIEvent { int type; float x; float y; int button; bool down; };
   std::mutex ui_mutex;
   std::vector<UIEvent> ui_events;
-  std::atomic<float> ui_left{10}, ui_top{10}, ui_right{310}, ui_bottom{110};
+  std::atomic<float> ui_left{10}, ui_top{45}, ui_right{310}, ui_bottom{145};
   bool ui_dragging = false;
   std::mutex sliders_mutex;
   std::vector<std::function<void()>> sliders;

@@ -16,9 +16,9 @@ constexpr int SCREEN_WIDTH = 1920;
 constexpr int SCREEN_HEIGHT = 1080;
 
 constexpr float WORLD_TICK_RATE = 0.0F;
-constexpr float RENDER_TICK_RATE = 240.0F;
-constexpr float INPUT_TICK_RATE = 10.0F;
-constexpr double PLAYER_SPEED = 1.0;
+constexpr float RENDER_TICK_RATE = 1000000.0F;
+constexpr float INPUT_TICK_RATE = 30.0F;
+constexpr float PLAYER_SPEED = 0.75F;
 
 constexpr float LIGHT_SOURCE_AMBIENT = 0.3F;
 constexpr float LIGHT_SOURCE_INTENSITY = 0.7F;

@@ -38,6 +38,8 @@ GameWindow::GameWindow(){
    }
 
    this->screen = DefaultScreen(this->disp);
+   window_width = SCREEN_WIDTH;
+   window_height = SCREEN_HEIGHT;
    // XCreateSimpleWindow inherits the root window's default visual.
    const Visual *visual = DefaultVisual(disp, screen);
    auto colorChannel = [](unsigned long mask) {
@@ -62,7 +64,7 @@ GameWindow::GameWindow(){
    detectable_repeat = repeat_supported;
 
    window = XCreateSimpleWindow(disp, RootWindow(disp, screen), 0, 0,
-                                SCREEN_WIDTH, SCREEN_HEIGHT, 0,
+                                window_width, window_height, 0,
                                 BlackPixel(disp, screen), BlackPixel(disp, screen));
    if (!window) {
       XCloseDisplay(disp);
@@ -72,7 +74,7 @@ GameWindow::GameWindow(){
                 ButtonPressMask | ButtonReleaseMask | KeyPressMask | KeyReleaseMask | FocusChangeMask);
    gc = XCreateGC(disp, window, 0, nullptr);
    image = XCreateImage(disp, DefaultVisual(disp, screen), DefaultDepth(disp, screen),
-                        ZPixmap, 0, nullptr, SCREEN_WIDTH, SCREEN_HEIGHT, 32, 0);
+                        ZPixmap, 0, nullptr, window_width, window_height, 32, 0);
    if (!gc || !image || !(image->data = static_cast<char *>(std::calloc(image->bytes_per_line, image->height)))) {
       if (image) XDestroyImage(image);
       if (gc) XFreeGC(disp, gc);
@@ -104,6 +106,10 @@ GameWindow::GameWindow(){
    XEvent event;
    do {
       XNextEvent(this->disp, &event);
+      if (event.type == ConfigureNotify && event.xconfigure.window == window) {
+         window_width = event.xconfigure.width;
+         window_height = event.xconfigure.height;
+      }
    } while (event.type != MapNotify || event.xmap.window != this->window);
 }
 
@@ -270,6 +276,8 @@ void GameWindow::initGL(){
                  cuda_gl_interop ? "CUDA interop" : "host copy");
 
     glGenFramebuffers(1, &framebuffer);
+    frame_width = SCREEN_WIDTH;
+    frame_height = SCREEN_HEIGHT;
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glGenTextures(1, &color_buffer);
     glBindTexture(GL_TEXTURE_2D, color_buffer);
@@ -318,12 +326,32 @@ bool GameWindow::isGLContextCurrent() const {
 void GameWindow::bindFramebuffer(){
   if (!isGLContextCurrent()) throw std::runtime_error("OpenGL context is not current on this thread");
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-  glViewport(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+  glViewport(0, 0, frame_width, frame_height);
 }
 
-void GameWindow::drawSliders(){
+void GameWindow::updateFrameSize(){
+  int width, height;
+  {
+    std::lock_guard lock(dimensions_mutex);
+    width = window_width;
+    height = window_height;
+  }
+  if (width == frame_width && height == frame_height) return;
+  glBindTexture(GL_TEXTURE_2D, color_buffer);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glBindRenderbuffer(GL_RENDERBUFFER, depth_buffer);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    throw std::runtime_error("Resized OpenGL framebuffer is incomplete");
+  if (!usesEglPresentation()) packed_pixels.resize(static_cast<std::size_t>(width) * height);
+  frame_width = width;
+  frame_height = height;
+}
+
+void GameWindow::drawSliders(double render_tps){
   ImGuiIO &io = ImGui::GetIO();
-  io.DisplaySize = ImVec2(SCREEN_WIDTH, SCREEN_HEIGHT);
+  io.DisplaySize = ImVec2(frame_width, frame_height);
   const auto now = std::chrono::steady_clock::now();
   io.DeltaTime = std::chrono::duration<float>(now - ui_last_frame).count();
   if (io.DeltaTime <= 0.0f) io.DeltaTime = 1.0f / 60.0f;
@@ -343,7 +371,13 @@ void GameWindow::drawSliders(){
   }
   ImGui_ImplOpenGL3_NewFrame();
   ImGui::NewFrame();
-  ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
+  ImGui::SetNextWindowBgAlpha(0.5f);
+  ImGui::Begin("Render TPS", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+               ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs);
+  ImGui::Text("Render: %.1f TPS", render_tps);
+  ImGui::End();
+  ImGui::SetNextWindowPos(ImVec2(10, 45), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowSize(ImVec2(300, 100), ImGuiCond_FirstUseEver);
   ImGui::Begin("Settings");
   const ImVec2 pos = ImGui::GetWindowPos();
@@ -360,38 +394,49 @@ void GameWindow::drawSliders(){
   ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
-void GameWindow::present(RendererGL &renderer){
+void GameWindow::present(RendererGL &renderer, double render_tps){
   if (!isGLContextCurrent()) throw std::runtime_error("OpenGL context is not current on this thread");
-  drawSliders();
+  const int window_width = frame_width, window_height = frame_height;
+  drawSliders(render_tps);
   if (gl_context != EGL_NO_CONTEXT) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    glBlitFramebuffer(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT,
+    glBlitFramebuffer(0, 0, window_width, window_height, 0, 0, window_width, window_height,
                       GL_COLOR_BUFFER_BIT, GL_NEAREST);
     if (!eglSwapBuffers(egl_display, egl_surface))
       throw std::runtime_error("Unable to present EGL window surface");
   } else {
-    renderer.packFrame();
+    if (image->width != window_width || image->height != window_height) {
+      XImage *resized = XCreateImage(disp, DefaultVisual(disp, screen), DefaultDepth(disp, screen),
+                                    ZPixmap, 0, nullptr, window_width, window_height, 32, 0);
+      if (!resized || !(resized->data = static_cast<char *>(std::calloc(resized->bytes_per_line, resized->height)))) {
+        if (resized) XDestroyImage(resized);
+        throw std::runtime_error("Unable to resize X11 presentation image");
+      }
+      XDestroyImage(image);
+      image = resized;
+    }
+    renderer.packFrame(window_width, window_height);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glReadPixels(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, GL_RED_INTEGER, GL_UNSIGNED_INT, packed_pixels.data());
+    glReadPixels(0, 0, window_width, window_height, GL_RED_INTEGER, GL_UNSIGNED_INT, packed_pixels.data());
     const bool matching_byte_order =
         (std::endian::native == std::endian::little && image->byte_order == LSBFirst) ||
         (std::endian::native == std::endian::big && image->byte_order == MSBFirst);
     if (image->bits_per_pixel == 32 && sizeof(GLuint) == 4 && matching_byte_order &&
-        image->bytes_per_line >= SCREEN_WIDTH * 4) {
-      for (int y = 0; y < SCREEN_HEIGHT; ++y) {
+        image->bytes_per_line >= window_width * 4) {
+      for (int y = 0; y < window_height; ++y) {
         const auto *source = packed_pixels.data() +
-            static_cast<std::size_t>(SCREEN_HEIGHT - 1 - y) * SCREEN_WIDTH;
+            static_cast<std::size_t>(window_height - 1 - y) * window_width;
         std::memcpy(image->data + static_cast<std::size_t>(y) * image->bytes_per_line,
-                    source, static_cast<std::size_t>(SCREEN_WIDTH) * sizeof(GLuint));
+                    source, static_cast<std::size_t>(window_width) * sizeof(GLuint));
       }
     } else {
-      for (int y = 0; y < SCREEN_HEIGHT; ++y)
-        for (int x = 0; x < SCREEN_WIDTH; ++x)
-          XPutPixel(image, x, y, packed_pixels[static_cast<std::size_t>(SCREEN_HEIGHT - 1 - y) * SCREEN_WIDTH + x]);
+      for (int y = 0; y < window_height; ++y)
+        for (int x = 0; x < window_width; ++x)
+          XPutPixel(image, x, y, packed_pixels[static_cast<std::size_t>(window_height - 1 - y) * window_width + x]);
     }
-    XPutImage(disp, window, gc, image, 0, 0, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+    XPutImage(disp, window, gc, image, 0, 0, 0, 0, window_width, window_height);
     XFlush(disp);
   }
 }
@@ -490,6 +535,15 @@ void GameWindow::join(){
   XEvent e;
   while(true){
     XNextEvent(this->disp, &e); // blocking call
+    XEvent mouse_event = e;
+
+    if (e.type == ConfigureNotify && e.xconfigure.window == window &&
+        e.xconfigure.width > 0 && e.xconfigure.height > 0) {
+      std::lock_guard lock(dimensions_mutex);
+      window_width = e.xconfigure.width;
+      window_height = e.xconfigure.height;
+      continue;
+    }
 
     if(e.type == DestroyNotify){
       return;
@@ -533,7 +587,7 @@ void GameWindow::join(){
       continue;
     }
 
-    mouse.handleEvent(e, focused);
+    mouse.handleEvent(mouse_event, focused);
 
     if (e.type == ButtonPress) {
       if (e.xbutton.button == Button1) {
@@ -571,5 +625,6 @@ void GameWindow::join(){
         releaseInput();
       }
     }
+
   }
 }
