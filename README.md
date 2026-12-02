@@ -38,15 +38,8 @@ shell. Use `make run ARGS="-n 20 -m 10 -k 30"` to change blank dimensions, or
 `make run ARGS="--world worlds/world_water_100x1x100.bin"` to explicitly load the
 included WATER scene. File worlds supply their own dimensions; combining
 `--world` with dimension options is an error. Saved worlds live in `src/worlds/`. Material IDs now follow the 16-element palette: BLOCK, EMITTER, and VOID use IDs 13, 14, and 15. Older world files and LUTs that used IDs 4, 5, and 6 for those materials must be migrated or regenerated; those IDs now represent NATURE, STEAM, and FIRE.
-The `gen_world` tool writes there regardless of the working directory, using
-descriptive filenames such as `world_water_sphere_5x5x5.bin`:
-`make gen_world ARGS=water` (an optional output filename is accepted).
-For a 100x100x100 world with one emitter and a material directly above it, use
-`make gen_world_emitter ARGS=water` from `src/`. An optional output filename
-can follow the element name. The emitter rules do not emit AIR, BLOCK, EMITTER,
-or VOID.
-
-For custom dimensions, sphere radii, centers, or multiple spheres, use JSON:
+The `gen_world` tool creates worlds from JSON and writes them to `src/worlds/`
+regardless of the working directory. For example:
 
 ```json
 {
@@ -54,14 +47,24 @@ For custom dimensions, sphere radii, centers, or multiple spheres, use JSON:
   "spheres": [
     {"center": [8, 6, 8], "element": "water", "radius": 4},
     {"center": [20, 6, 20], "element": "lava", "radius": 3}
+  ],
+  "blocks": [
+    {"position": [15, 5, 15], "element": "emitter"},
+    {"position": [15, 6, 15], "element": "water"}
   ]
 }
 ```
 
-Run `make gen_world ARGS="--json /path/to/scene.json my_world.bin"` from
-`src/`. The output goes to `src/worlds/` (default `world_spheres.bin`). Centers
-are zero-based visible-world coordinates; spheres are clipped at world edges,
-and later spheres overwrite earlier ones where they overlap. Empty space is AIR.
+Run `make gen_world ARGS="/path/to/scene.json my_world.bin"` from `src/`.
+The output filename is optional (default `world_spheres.bin`), and `--json`
+may precede the input path. Either `spheres` or `blocks` can be omitted.
+Coordinates are zero-based; sphere centers can be fractional and spheres are
+clipped at world edges. Block positions must be integer coordinates inside the
+world. Later spheres overwrite earlier spheres, then blocks are placed in order,
+overwriting spheres and earlier blocks. Empty space is AIR. See
+`src/worlds/emitter.json` for the former emitter scene; change its second block
+to select the emitted material. Emitter rules do not emit AIR, BLOCK, EMITTER,
+or VOID.
 
 `make lut` (or `make alpha-lut`) generates `build/lut_alpha.bin` from `state/lut_gen_alpha.py`
 (65,536 little-endian uint16 entries, 128 KiB). Application and blank-world test

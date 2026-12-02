@@ -30,6 +30,8 @@ constexpr float LIGHT_SOURCE_AMBIENT = 0.3F;
 constexpr float LIGHT_SOURCE_INTENSITY = 0.7F;
 constexpr glm::vec3 LIGHT_SOURCE_POS = glm::vec3(-4.0f, 10.0f, 4.0f);
 
+constexpr unsigned RENDER_DISTANCE = 100;
+
 // 0: X11 relative input; 1: WSL absolute-pointer workaround; 2: Xpra.
 #ifndef MEEP_MOUSE_MODE
 #define MEEP_MOUSE_MODE 0

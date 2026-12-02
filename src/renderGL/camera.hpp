@@ -67,7 +67,8 @@ public:
     look_dir = forward;
   }
 
-  constexpr glm::dvec3 getPos(){
+  glm::dvec3 getPos() const {
+    std::lock_guard lock(pose_mutex);
     return this->pos;
   }
 

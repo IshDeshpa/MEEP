@@ -1,6 +1,7 @@
 #include "renderGL/scan.hpp"
 #include "extra/check.hpp"
 #include "renderGL/renderGL.hpp"
+#include "renderGL/camera.hpp"
 #include "renderGL/cube.hpp"
 #include "state/state.hpp"
 #include "extra/device_resources.hpp"
@@ -11,8 +12,9 @@
 #include <limits>
 #include <stdexcept>
 
-__global__ void getFaceMasks(DeviceWorldView dwv, uint8_t *face_masks);
-__global__ void getVisibilityFlags(const uint8_t *face_masks, uint8_t *flags, unsigned size);
+__global__ void getFaceMasksAndVisibilityFlags(
+    DeviceWorldView dwv, uint8_t *face_masks, uint8_t *flags,
+    double player_x, double player_z);
 __global__ void fillInstances(
     DeviceWorldView dwv, 
     const uint8_t *face_masks, 
@@ -42,14 +44,13 @@ DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
 
   // (1)
   DeviceBuffer<uint8_t> face_masks(world_size);
-  getFaceMasks<<<blocks, threads_per_block, 0, this->render_stream>>>(snapshot, face_masks.data());
+  DeviceBuffer<uint8_t> visibility_flags(world_size);
+  const glm::dvec3 player_pos = CameraGL::instance().getPos();
+  getFaceMasksAndVisibilityFlags<<<blocks, threads_per_block, 0, this->render_stream>>>(
+      snapshot, face_masks.data(), visibility_flags.data(), player_pos.x, player_pos.z);
   KERNEL_CHECK_STREAM(this->render_stream);
 
   // (2)
-  DeviceBuffer<uint8_t> visibility_flags(world_size);
-  getVisibilityFlags<<<blocks, threads_per_block, 0, render_stream>>>(
-      face_masks.data(), visibility_flags.data(), static_cast<unsigned>(world_size));
-  KERNEL_CHECK_STREAM(render_stream);
   DeviceBuffer<uint32_t> offsets(world_size);
   unsigned visible_ct = meep::scan::selected(visibility_flags, offsets, world_size, render_stream);
   KERNEL_CHECK_STREAM(this->render_stream);
@@ -72,19 +73,23 @@ DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
   return visible_instances;
 }
 
-__global__ void getFaceMasks(DeviceWorldView dwv, uint8_t *face_masks){
+__global__ void getFaceMasksAndVisibilityFlags(
+    DeviceWorldView dwv, uint8_t *face_masks, uint8_t *flags,
+    double player_x, double player_z){
   unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
   if(ind >= dwv.size()) return;
 
   Coord coords = dwv.coord(ind);
-  Cell cell = dwv.readCell(coords);
-
-  face_masks[ind] = getFaceMask(dwv, coords, cell);
-}
-
-__global__ void getVisibilityFlags(const uint8_t *face_masks, uint8_t *flags, unsigned size){
-  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
-  if (ind < size) flags[ind] = face_masks[ind] != 0;
+  const double dx = coords.x - player_x;
+  const double dz = coords.z - player_z;
+  const double radius = RENDER_DISTANCE;
+  uint8_t mask = 0;
+  if (dx >= -radius && dx <= radius && dz >= -radius && dz <= radius) {
+    Cell cell = dwv.readCell(coords);
+    mask = getFaceMask(dwv, coords, cell);
+  }
+  face_masks[ind] = mask;
+  flags[ind] = mask != 0;
 }
 
 __global__ void fillInstances(

@@ -88,8 +88,6 @@ private:
   static std::unique_ptr<RendererGL> &threadInstance();
   DeviceBufferPtr<CellInstance> splitTransparentCells(DeviceBufferPtr<CellInstance> visible_instances);
   void sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_instances, glm::mat4 view);
-  void radixSortTransparentNaive(DeviceBuffer<CellInstance> (&instances)[2],
-                            DeviceBuffer<uint32_t> (&keys)[2], unsigned count);
 
   GLuint main_program = 0;
   GLuint copy_program = 0;

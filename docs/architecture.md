@@ -272,10 +272,9 @@ Main constructs a blank AIR world by default (100x100x100, configurable with
 `-n/-m/-k`). Only `--world FILE` selects a serialized scene; file dimensions and
 dimension options are mutually exclusive. The included WATER scene is named
 `src/worlds/world_water_100x1x100.bin`. All saved scenes and world generator
-outputs live in `src/worlds/`; `gen_world` defaults to a radius-2 sphere in a
-5x5x5 world, named `world_<element>_sphere_5x5x5.bin`, with an optional output
-filename. JSON scenes provide custom dimensions, radii, centers, multiple
-spheres, and world-edge clipping.
+outputs live in `src/worlds/`. `gen_world` reads JSON scenes with dimensions,
+spheres, and individual blocks; spheres are clipped at world edges and blocks
+are placed after spheres.
 
 Partition phase 0/1 refers to origins in padded coordinates. Every visible cell
 belongs to a complete tile in both phases, for positive even or odd dimensions.

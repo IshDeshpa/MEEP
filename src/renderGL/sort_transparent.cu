@@ -1,9 +1,17 @@
 #include "renderGL/scan.hpp"
+#include "renderGL/sort_transparent.hpp"
 #include "extra/check.hpp"
 #include "extra/device_resources.hpp"
+#include <algorithm>
 #include <bit>
+#include <numeric>
+#include <vector>
 #include <glm/ext/matrix_float4x4.hpp>
 #include <renderGL/renderGL.hpp>
+
+#if defined(MEEP_FEATURE_CPU_SORT) && defined(MEEP_FEATURE_GPU_SORT)
+#error "Select at most one transparent sort feature: CPU_SORT or GPU_SORT"
+#endif
 
 __global__ void floatToKey(
   const float *f, 
@@ -38,49 +46,84 @@ __global__ void stableSortWithOffsets(
   const unsigned sz
 );
 
-void RendererGL::sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_instances, glm::mat4 view){
-  const unsigned ti_size = transparent_instances->size();
-  transparent_instances_sorted->setSize(0);
+void meep::transparent_sort::sort(DeviceBuffer<CellInstance> &instances, glm::mat4 view,
+                                  cudaStream_t render_stream, Selector selector){
+  const unsigned ti_size = instances.size();
   if (ti_size == 0) return;
 
-  DeviceBuffer<CellInstance> ti_bufs[2] = {std::move(*transparent_instances), DeviceBuffer<CellInstance>(ti_size)};
+  DeviceBuffer<CellInstance> ti_bufs[2] = {std::move(instances), DeviceBuffer<CellInstance>(ti_size)};
   DeviceBuffer<uint32_t> key_bufs[2] = {DeviceBuffer<uint32_t>(ti_size), DeviceBuffer<uint32_t>(ti_size)};
 
   const unsigned threads_per_block = 256;
   const unsigned blocks = (ti_size + threads_per_block - 1) / threads_per_block;
 
   DeviceBuffer<float> keys(ti_size);
-  generateDepths<<<blocks, threads_per_block, 0, this->render_stream>>>(
+  generateDepths<<<blocks, threads_per_block, 0, render_stream>>>(
     ti_bufs[0].data(),
     ti_size,
     keys.data(),
     view
   );
-  KERNEL_CHECK_STREAM(this->render_stream);
+  KERNEL_CHECK_STREAM(render_stream);
 
   // convert floats to monotonically increasing by bit
-  floatToKey<<<blocks, threads_per_block, 0, this->render_stream>>>(
+  floatToKey<<<blocks, threads_per_block, 0, render_stream>>>(
     keys.data(),
     key_bufs[0].data(),
     ti_size
   );
 
-  radixSortTransparentNaive(ti_bufs, key_bufs, ti_size);
+if (selector == Selector::CPU) {
+  std::vector<CellInstance> instances(ti_size);
+  std::vector<uint32_t> host_keys(ti_size);
+  CUDA_CHECK(cudaMemcpyAsync(instances.data(), ti_bufs[0].data(), ti_size * sizeof(CellInstance),
+                             cudaMemcpyDeviceToHost, render_stream));
+  CUDA_CHECK(cudaMemcpyAsync(host_keys.data(), key_bufs[0].data(), ti_size * sizeof(uint32_t),
+                             cudaMemcpyDeviceToHost, render_stream));
+  CUDA_CHECK(cudaStreamSynchronize(render_stream));
+
+  std::vector<unsigned> order(ti_size);
+  std::iota(order.begin(), order.end(), 0u);
+  std::sort(order.begin(), order.end(), [&](unsigned a, unsigned b) {
+    return host_keys[a] != host_keys[b] ? host_keys[a] > host_keys[b] : a < b;
+  });
+  std::vector<CellInstance> sorted;
+  sorted.reserve(ti_size);
+  for (unsigned index : order) sorted.push_back(instances[index]);
+  CUDA_CHECK(cudaMemcpyAsync(ti_bufs[0].data(), sorted.data(), ti_size * sizeof(CellInstance),
+                             cudaMemcpyHostToDevice, render_stream));
+  CUDA_CHECK(cudaStreamSynchronize(render_stream));
+} else {
+  radixSortTransparentNaive(ti_bufs, key_bufs, ti_size, render_stream);
+}
+  instances = std::move(ti_bufs[0]);
+}
+
+void RendererGL::sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_instances, glm::mat4 view){
+  const unsigned ti_size = transparent_instances->size();
+  transparent_instances_sorted->setSize(0);
+  if (ti_size == 0) return;
+#if defined(MEEP_FEATURE_CPU_SORT)
+  constexpr auto selector = meep::transparent_sort::Selector::CPU;
+#else
+  constexpr auto selector = meep::transparent_sort::Selector::GPU;
+#endif
+  meep::transparent_sort::sort(*transparent_instances, view, render_stream, selector);
 
   transparent_instances_sorted->map();
   transparent_instances_sorted->grow(ti_size);
   transparent_instances_sorted->setSize(ti_size);
 
   CUDA_CHECK(cudaMemcpyAsync(transparent_instances_sorted->data(), 
-                        ti_bufs[0].data(),
+                        transparent_instances->data(),
                         ti_size * sizeof(CellInstance),
                         cudaMemcpyDeviceToDevice, render_stream));
 
   transparent_instances_sorted->unmap();
 }
 
-void RendererGL::radixSortTransparentNaive(DeviceBuffer<CellInstance> (&ti_bufs)[2],
-                                      DeviceBuffer<uint32_t> (&key_bufs)[2], unsigned ti_size){
+void meep::transparent_sort::radixSortTransparentNaive(DeviceBuffer<CellInstance> (&ti_bufs)[2],
+                                      DeviceBuffer<uint32_t> (&key_bufs)[2], unsigned ti_size, cudaStream_t render_stream){
   const unsigned threads_per_block = 256;
   const unsigned blocks = (ti_size + threads_per_block - 1) / threads_per_block;
 
@@ -93,7 +136,7 @@ void RendererGL::radixSortTransparentNaive(DeviceBuffer<CellInstance> (&ti_bufs)
 
   for(uint8_t i=0; i<32; i++){
     // fill zero flags and one flags
-    fillFlagsForBit<<<blocks, threads_per_block, 0, this->render_stream>>>(
+    fillFlagsForBit<<<blocks, threads_per_block, 0, render_stream>>>(
       key_bufs[i%2].data(),
       ti_size,
       zero_flags.data(),
@@ -106,7 +149,7 @@ void RendererGL::radixSortTransparentNaive(DeviceBuffer<CellInstance> (&ti_bufs)
     meep::scan::selected(one_flags, one_offsets, ti_size, render_stream);
     
     // stable sort using offsets
-    stableSortWithOffsets<<<blocks, threads_per_block, 0, this->render_stream>>>(
+    stableSortWithOffsets<<<blocks, threads_per_block, 0, render_stream>>>(
       key_bufs[i%2].data(),
       ti_bufs[i%2].data(),
       zero_flags.data(),
@@ -118,7 +161,7 @@ void RendererGL::radixSortTransparentNaive(DeviceBuffer<CellInstance> (&ti_bufs)
       ti_size
     );
     
-    KERNEL_CHECK_STREAM(this->render_stream);
+    KERNEL_CHECK_STREAM(render_stream);
   }
 
 }
