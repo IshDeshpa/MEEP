@@ -43,11 +43,7 @@ public:
   void updateScreen(HostScreen &s);
 
   // Returns the accumulated movement since the previous call, or {0, 0} if none.
-#if MEEP_MOUSE_MODE == 1
-  std::pair<double, double> consumeMouseMove();
-#else
   std::pair<int, int> consumeMouseMove();
-#endif
 
   // Returns {left_clicked, right_clicked} since the previous call.
   std::pair<bool, bool> consumeMouseClicks();

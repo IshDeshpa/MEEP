@@ -72,13 +72,6 @@ LUT ?= $(LUT_OUTPUT)
 SHADER_FEATURES := $(filter-out AGE PROBABILITY SYMMETRY,$(FEATURE_LIST))
 SHADER_DEFINES := $(foreach feature,$(SHADER_FEATURES),$(hash)define MEEP_FEATURE_$(feature) 1\n)
 
-MOUSE_MODE ?= 0
-ifneq ($(words $(MOUSE_MODE)),1)
-$(error MOUSE_MODE must be 0 (X11), 1 (WSL), or 2 (Xpra))
-endif
-ifeq ($(filter $(MOUSE_MODE),0 1 2),)
-$(error MOUSE_MODE must be 0 (X11), 1 (WSL), or 2 (Xpra))
-endif
 DEBUG_LEVELS := $(sort $(patsubst DEBUG_FLAGS_%,%,$(filter DEBUG_FLAGS_%,$(.VARIABLES))))
 ifeq ($(filter $(DEBUG),$(DEBUG_LEVELS)),)
 $(error DEBUG must be one of [$(DEBUG_LEVELS)], got '$(DEBUG)')
@@ -90,7 +83,6 @@ DEFINES += $(FEATURE_FLAGS)
 DEFINES += -DMEEP_SHADER_DEFINES='"$(SHADER_DEFINES)"'
 # tick.hpp uses #ifdef, so MEEP_DEBUG must be absent at DEBUG=0.
 DEFINES += $(addprefix -D,$(addsuffix =1,$(DEBUG_FLAGS)))
-DEFINES += -DMEEP_MOUSE_MODE=$(MOUSE_MODE)
 ifeq ($(FORCE_GLX),1)
 DEFINES += -DMEEP_FORCE_GLX=true
 else
@@ -299,7 +291,7 @@ $(TARGET): $(OBJS) build/main.mode | $(LUT)
 
 build/main.mode: force-main-mode
 	@mkdir -p $(dir $@)
-	@printf '%s\n' 'BACKEND=$(BACKEND) RENDERER=$(RENDERER) FORCE_GLX=$(FORCE_GLX) DEBUG=$(DEBUG) SANITIZER=$(SANITIZER) FLAGS=$(DEBUG_FLAGS) MOUSE_MODE=$(MOUSE_MODE) LDLIBS=$(LDLIBS)' > $@.tmp
+	@printf '%s\n' 'BACKEND=$(BACKEND) RENDERER=$(RENDERER) FORCE_GLX=$(FORCE_GLX) DEBUG=$(DEBUG) SANITIZER=$(SANITIZER) FLAGS=$(DEBUG_FLAGS) LDLIBS=$(LDLIBS)' > $@.tmp
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
 
@@ -338,14 +330,6 @@ lut-bench: $(LUT_BENCH)
 gen_world:
 	$(PYTHON) tests/gen_world.py $(ARGS)
 
-
-# Input conversion/default checks require neither CUDA nor an X display.
-test-mouse: $(OBJ_DIR)/host-tests/mouse_input_test
-	./$(OBJ_DIR)/host-tests/mouse_input_test
-
-$(OBJ_DIR)/host-tests/mouse_input_test: tests/mouse_input_test.cpp mouse/pointer_motion.hpp config.hpp $(OBJ_DIR)/debug.flags
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -o $@ $<
 
 $(ALPHA_LUT): state/lut_gen_alpha.py
 	@mkdir -p $(dir $@)
@@ -410,7 +394,6 @@ help:
 	@echo "  new-lut             generate/update $(LUT) from the current feature settings"
 	@echo "  lut-bench           build the standalone simulation benchmark"
 	@echo "  gen_world           generate a world with ARGS='[--json] INPUT [OUTPUT]'"
-	@echo "  test-mouse          run host mouse input/default checks (no CUDA or display needed)"
 	@echo "  <test-name>         build tests/<test-name>.cpp into $(OBJ_DIR)/$(TEST_DIR)/<test-name>"
 	@echo "  run-<test-name>     build and run that test"
 	@echo "  RUNNER=valgrind     run any run* target under Valgrind Memcheck"
@@ -451,7 +434,7 @@ help:
 	@echo "                         FEATURES= disables all optional features"
 	@echo "  EXTRA_FEATURES=...      comma-separated features added to FEATURES (e.g. AGE,DIRTY)"
 	@echo "  LUT=$(LUT)             selected LUT path (defaults to the feature-specific file)"
-	@echo "  MOUSE_MODE=$(MOUSE_MODE)        0: X11, 1: WSL, 2: Xpra"
+	@echo "         0: X11, 1: WSL, 2: Xpra"
 	@echo "  RENDERER=$(RENDERER)       CUDA | GL (selects render/ or renderGL/)"
 	@echo "  FORCE_GLX=$(FORCE_GLX)       1: use GLX without trying EGL"
 	@echo "  FORCE_HOST_COPY=$(FORCE_HOST_COPY)  1: disable CUDA-OpenGL interop"
@@ -485,4 +468,4 @@ clean:
 # Preserve compiled intermediates, but let missing runtime data be regenerated.
 .SECONDARY: $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS) $(TEST_CPP_TARGETS) $(TEST_CU_TARGETS)
 
-.PHONY: all run lut alpha-lut new-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean lut-bench
+.PHONY: all run lut alpha-lut new-lut gen_world force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean lut-bench
