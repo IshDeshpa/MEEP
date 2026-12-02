@@ -47,7 +47,7 @@ LUT::LUT(const char* f) : d_lut(nullptr), d_age_lut(nullptr), symmetry(false), a
     }
 
     const std::size_t bytes =
-        static_cast<std:size_t>(file_bytes);
+        static_cast<std::size_t>(file_bytes);
 
     std::ifstream file(path, std::ios::binary);
     if (!file) {
