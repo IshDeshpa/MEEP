@@ -1,0 +1,9 @@
+{
+    "name":  "meep-windows",
+    "version-string":  "0.1.0",
+    "dependencies":  [
+                         "glfw3",
+                         "glew"
+                     ],
+    "builtin-baseline":  "6af24fcd31b5a05b2a2df14fe48b2e1f9411973e"
+}
