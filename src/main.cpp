@@ -17,7 +17,6 @@ using Camera = CameraGL;
 #include <cmath>
 #include <exception>
 #include <future>
-#include <filesystem>
 #include <glm/geometric.hpp>
 #include <iostream>
 #include <memory>
@@ -236,10 +235,15 @@ int main(int argc, char* argv[]){
     Renderer& renderer = Renderer::instance();
 #endif
     Camera& camera = Camera::instance();
-    if (world_path && std::filesystem::path(world_path).filename() == "elem_spheres.bin") {
-      camera.setPose(ELEM_SPHERES_CAMERA_POSITION,
-                     ELEM_SPHERES_CAMERA_TARGET - ELEM_SPHERES_CAMERA_POSITION);
-    }
+    // Aim at the geometric center of the visible world, excluding its padded shell.
+    const glm::dvec3 center((world->n - 1) * 0.5, (world->m - 1) * 0.5,
+                            (world->k - 1) * 0.5);
+    // Keep the target within the horizontal render distance, even for large worlds.
+    const double offset = std::clamp(0.75 * static_cast<double>(std::max(world->n, world->k)),
+                                     10.0, 0.75 * RENDER_DISTANCE);
+    const double height = std::max(offset, 0.5 * static_cast<double>(world->m) + 5.0);
+    const glm::dvec3 position = center + glm::dvec3(0.0, height, -offset);
+    camera.setPose(position, center - position);
 
     // start world running function
     //    needs to take tick rate, which can be changed by user during runtime, into account. 

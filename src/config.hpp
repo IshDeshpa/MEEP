@@ -9,8 +9,6 @@ constexpr bool CUBE_TRANSITION = false;
 constexpr float CAMERA_Z_NEAR = 0.1F;
 constexpr float CAMERA_Z_FAR = 1000.0F;
 constexpr float CAMERA_FOV_DEG = 60.0F;
-constexpr glm::dvec3 ELEM_SPHERES_CAMERA_TARGET{40.0, 10.0, 40.0};
-constexpr glm::dvec3 ELEM_SPHERES_CAMERA_POSITION{40.0, 155.0, -60.0};
 
 constexpr int SCREEN_WIDTH = 1920;
 constexpr int SCREEN_HEIGHT = 1080;

@@ -27,7 +27,7 @@ set(SRC_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # One comma-separated list controls rendering and simulation features.
 set(FEATURES
-  "LIGHTING,TRANSPARENCY,FACEMASK,DYNAMIC_SCAN"
+  "LIGHTING,TRANSPARENCY,FACEMASK,DYNAMIC_SCAN,TILEMAJOR,AGE"
   CACHE STRING "Comma-separated features"
 )
 
@@ -315,7 +315,7 @@ add_custom_target(run
 include(CTest)
 if(BUILD_TESTING)
   # The old render/ tests require the retired backend; world_padding is stale.
-  foreach(test scan_test sort_test world_blank world_dirty bw_test)
+  foreach(test scan_test sort_test world_blank world_dirty world_age bw_test)
     if(EXISTS "${SRC_ROOT}/tests/${test}.cu")
       set(test_source "${SRC_ROOT}/tests/${test}.cu")
     else()
@@ -325,31 +325,31 @@ if(BUILD_TESTING)
     target_link_libraries(${test} PRIVATE meep_core)
     set_target_properties(${test} PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
     set(test_args ${RUN_ARGS})
-    if(test STREQUAL "world_blank" AND NOT ARGS)
+    if((test STREQUAL "world_blank" OR test STREQUAL "world_age") AND NOT ARGS)
       set(test_args "${LUT_OUTPUT}")
     endif()
     add_custom_target(run-${test}
       COMMAND ${RUN_COMMAND} $<TARGET_FILE:${test}> ${test_args}
       DEPENDS ${test} WORKING_DIRECTORY "${SRC_ROOT}" USES_TERMINAL VERBATIM)
-    if(test STREQUAL "world_blank")
+    if(test STREQUAL "world_blank" OR test STREQUAL "world_age")
       add_dependencies(run-${test} lut)
     endif()
   endforeach()
   # Build registered tests explicitly with the check target; benchmarks are opt-in.
-  foreach(test scan_test sort_test world_blank world_dirty)
+  foreach(test scan_test sort_test world_blank world_dirty world_age)
     set(test_args)
-    if(test STREQUAL "world_blank")
+    if(test STREQUAL "world_blank" OR test STREQUAL "world_age")
       set(test_args "${LUT_OUTPUT}")
     endif()
     add_test(NAME ${test} COMMAND ${RUN_COMMAND} $<TARGET_FILE:${test}> ${test_args})
     set_tests_properties(${test} PROPERTIES WORKING_DIRECTORY "${SRC_ROOT}")
-    if(test STREQUAL "world_dirty")
+    if(test STREQUAL "world_dirty" OR test STREQUAL "world_blank" OR test STREQUAL "world_age")
       set_tests_properties(${test} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
     endif()
   endforeach()
   add_custom_target(check
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure -C $<CONFIG>
-    DEPENDS scan_test sort_test world_blank world_dirty lut
+    DEPENDS scan_test sort_test world_blank world_dirty world_age lut
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}" USES_TERMINAL VERBATIM)
 endif()
 
