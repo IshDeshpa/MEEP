@@ -10,7 +10,7 @@ cmake --build src/build --target run
 
 Run `cmake --build src/build --target help` to list targets and `cmake -LA -N src/build` to list cached options. The options below are set when configuring; rerun `cmake -S src -B src/build ...` to change them. The Xpra launcher also uses `src/build`; set `CMAKE_GENERATOR` when invoking it to override Ninja. A separate build directory per configuration is useful for sanitizers. CMake cannot change generators in an existing build directory: move or remove the old build directory first, or use a different directory.
 
-- `FEATURES`: comma-separated features; default `LIGHTING,TRANSPARENCY,FACEMASK,DYNAMIC_SCAN`. `AGE`, `PROBABILITY` (`PROB`), `SYMMETRY` (`SYM`), and `DIRTY` are available.
+- `FEATURES`: comma-separated features; default `LIGHTING,TRANSPARENCY,FACEMASK,DYNAMIC_SCAN,TILEMAJOR,AGE`. `AGE`, `PROBABILITY` (`PROB`), `SYMMETRY` (`SYM`), and `DIRTY` are available.
 - `MEEP_FORCE_HOST_COPY=ON` disables CUDA/OpenGL sharing; `MEEP_SWAP_INTERVAL=0` disables vsync.
 - `CMAKE_CUDA_ARCHITECTURES` selects GPU architectures; `CMAKE_BUILD_TYPE=Debug` enables debug compilation.
 - `SANITIZER=address` or `thread` instruments host code, including CUDA host code, on GCC/Clang.
@@ -27,7 +27,7 @@ cmake -S src -B src/build -DRUNNER= -DARGS=
 cmake --build src/build --target check
 ```
 
-`run` builds and runs the application with a generated feature-matched LUT. `scan_test`, `sort_test`, `world_blank`, `world_dirty`, and `bw_test` build the named test or benchmark; `run-<name>` builds and runs it with the selected runner. `check` builds the registered tests, generates the LUT, and runs CTest. After building them, `ctest --test-dir src/build --output-on-failure` can run them again; use `-R` to filter tests. `bw_test` is a benchmark and is not registered in CTest. `world_dirty` skips unless `DIRTY` is enabled. The old `render/` tests require the retired renderer, and `world_padding` has outdated call sites, so those are not included.
+`run` builds and runs the application with a generated feature-matched LUT. `scan_test`, `sort_test`, `world_blank`, `world_dirty`, `world_age`, and `bw_test` build the named test or benchmark; `run-<name>` builds and runs it with the selected runner. `check` builds the registered tests, generates the LUT, and runs CTest. After building them, `ctest --test-dir src/build --output-on-failure` can run them again; use `-R` to filter tests. `bw_test` is a benchmark and is not registered in CTest. `world_age` skips when `AGE` is disabled; `world_blank` and `world_dirty` skip in AGE builds. The old `render/` tests require the retired renderer, and `world_padding` has outdated call sites, so those are not included.
 
 The `format` target runs `clang-format -i` and modifies source files. It is available when clang-format is installed. GPU tests require a working CUDA driver and device. Runner tools must be installed separately.
 
