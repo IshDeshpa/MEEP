@@ -332,8 +332,6 @@ lut-bench: $(LUT_BENCH)
 gen_world:
 	$(PYTHON) tests/gen_world.py $(ARGS)
 
-gen_world_emitter:
-	$(PYTHON) tests/gen_world_emitter.py $(ARGS)
 
 # Input conversion/default checks require neither CUDA nor an X display.
 test-mouse: $(OBJ_DIR)/host-tests/mouse_input_test
@@ -405,8 +403,7 @@ help:
 	@echo "  alpha-lut           generate/update $(ALPHA_LUT) from the alpha rules (no CUDA needed)"
 	@echo "  new-lut             generate/update $(LUT) from the current feature settings"
 	@echo "  lut-bench           build the standalone simulation benchmark"
-	@echo "  gen_world           generate a world with ARGS='ELEMENT [OUTPUT]' or '--json INPUT [OUTPUT]'"
-	@echo "  gen_world_emitter   generate a single emitter with ARGS='ELEMENT [OUTPUT]'"
+	@echo "  gen_world           generate a world with ARGS='[--json] INPUT [OUTPUT]'"
 	@echo "  test-mouse          run host mouse input/default checks (no CUDA or display needed)"
 	@echo "  <test-name>         build tests/<test-name>.cpp into $(OBJ_DIR)/$(TEST_DIR)/<test-name>"
 	@echo "  run-<test-name>     build and run that test"
@@ -443,6 +440,7 @@ help:
 	@echo "  DEBUG=$(DEBUG)            available levels: $(DEBUG_LEVELS)"
 	@echo "  FEATURES=$(FEATURES)    comma-separated rendering, scan, and simulation features"
 	@echo "                         scan: DYNAMIC_SCAN, NAIVE_CPU_SCAN, NAIVE_SCAN, LARGE_NAIVE_SCAN, LARGE_SWEEP_SCAN, LARGE_SWEEP_PADDED_SCAN"
+	@echo "                         transparent sorting: CPU_SORT, GPU_SORT (default)"
 	@echo "                         simulation: AGE,PROBABILITY,SYMMETRY"
 	@echo "                         FEATURES= disables all optional features"
 	@echo "  LUT=$(LUT)             selected LUT path (defaults to the feature-specific file)"
@@ -480,4 +478,4 @@ clean:
 # Preserve compiled intermediates, but let missing runtime data be regenerated.
 .SECONDARY: $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS) $(TEST_CPP_TARGETS) $(TEST_CU_TARGETS)
 
-.PHONY: all run lut alpha-lut new-lut gen_world gen_world_emitter test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean lut-bench
+.PHONY: all run lut alpha-lut new-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean lut-bench
