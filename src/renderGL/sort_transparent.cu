@@ -102,8 +102,8 @@ void RendererGL::radixSortTransparentNaive(DeviceBuffer<CellInstance> (&ti_bufs)
     );
 
     // generate offsets
-    meep::scan::naive(zero_flags, zero_offsets, ti_size, render_stream);
-    meep::scan::naive(one_flags, one_offsets, ti_size, render_stream);
+    meep::scan::selected(zero_flags, zero_offsets, ti_size, render_stream);
+    meep::scan::selected(one_flags, one_offsets, ti_size, render_stream);
     
     // stable sort using offsets
     stableSortWithOffsets<<<blocks, threads_per_block, 0, this->render_stream>>>(

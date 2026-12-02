@@ -37,7 +37,7 @@ DEBUG_FLAGS_2 := $(DEBUG_FLAGS_1) MEEP_DEBUG_RENDER_TRACE
 
 DEBUG    ?= 0
 
-FEATURES ?= LIGHTING,TRANSPARENCY,FACEMASK
+FEATURES ?= LIGHTING,TRANSPARENCY,FACEMASK,DYNAMIC_SCAN
 empty :=
 space := $(empty) $(empty)
 comma := ,
@@ -104,8 +104,9 @@ endif
 ifneq ($(words $(SAMPLE)),1)
 $(error SAMPLE must be LOW, MED, or HI)
 endif
-PERF_FLAGS ?= record -e cpu-clock -F $(SAMPLE_RATE_$(SAMPLE)) --call-graph dwarf -o perf.data --
-PERF_REPORT_FLAGS ?= report --stdio -i perf.data
+PERF_DATA_FILE ?= perf.data
+PERF_FLAGS ?= record -e cpu-clock -F $(SAMPLE_RATE_$(SAMPLE)) --call-graph dwarf -o "$(PERF_DATA_FILE)" --
+PERF_REPORT_FLAGS ?= report --stdio -i "$(PERF_DATA_FILE)"
 PERF_REPORT_FILE ?= perf-report.txt
 VALGRIND  ?= valgrind
 VALGRIND_FLAGS ?= --tool=memcheck --leak-check=full --track-origins=yes
@@ -114,8 +115,10 @@ GDB_FLAGS ?= --args
 COMPUTE_SANITIZER ?= compute-sanitizer
 COMPUTE_SANITIZER_FLAGS ?= --tool memcheck
 NCU ?= $(or $(shell command -v ncu 2>/dev/null),$(lastword $(sort $(wildcard $(CUDA_HOME)/bin/ncu $(CUDA_HOME)/nsight-compute-*/ncu /opt/nvidia/nsight-compute/*/ncu))),ncu)
-LAUNCH_COUNT ?= 50
-NCU_FLAGS ?= --export=all-kernels --launch-count=$(LAUNCH_COUNT) --kill=yes --set=basic --section=PmSampling
+LAUNCH_COUNT ?= 0
+LAUNCH_SKIP ?= 10
+KERNEL_NAME ?= regex:.*
+NCU_FLAGS ?= --export=report --kernel-name='$(KERNEL_NAME)' --launch-skip=$(LAUNCH_SKIP) $(if $(filter-out 0,$(LAUNCH_COUNT)),--launch-count=$(LAUNCH_COUNT)) --set=basic --section=PmSampling
 NSYS ?= nsys
 NSYS_FLAGS ?= profile --trace=cuda
 
@@ -327,11 +330,9 @@ $(TEST_CPP_TARGETS): $(OBJ_DIR)/$(TEST_DIR)/%: $(OBJ_DIR)/$(TEST_DIR)/%.o $(LIB_
 $(TEST_CU_TARGETS): $(OBJ_DIR)/$(TEST_DIR)/%: $(OBJ_DIR)/$(TEST_DIR)/%.cu.o $(LIB_OBJS)
 	$(TEST_LINK) -o $@ $^ $(LDLIBS)
 
-$(OBJ_DIR)/$(TEST_DIR)/world_blank: | $(LUT)
-
 $(TEST_NAMES): %: $(OBJ_DIR)/$(TEST_DIR)/%
 
-$(TEST_NAMES:%=run-%): run-%: % | $(LUT)
+$(TEST_NAMES:%=run-%): run-%: %
 	$(RUN_ENV) $(RUN_COMMAND) ./$(OBJ_DIR)/$(TEST_DIR)/$* $(if $(filter world_blank,$*),$(if $(strip $(ARGS)),$(ARGS),"$(abspath $(LUT))"),$(ARGS))
 ifeq ($(RUNNER),profile)
 	$(PERF) $(PERF_REPORT_FLAGS) > "$(PERF_REPORT_FILE)"
@@ -376,6 +377,7 @@ help:
 	@echo "  RUNNER=profile      record CPU samples and write a perf report"
 	@echo "  PERF_FLAGS=...      override perf record command and options"
 	@echo "  PERF_REPORT_FLAGS=... override perf report command and options"
+	@echo "  PERF_DATA_FILE=$(PERF_DATA_FILE)  recorded perf data path"
 	@echo "  PERF_REPORT_FILE=$(PERF_REPORT_FILE)  output text report path"
 	@echo "  SAMPLE=$(SAMPLE)          LOW: 49 Hz, MED: 99 Hz, HI: 497 Hz (default MED)"
 	@echo "  RUNNER=gdb          launch any run* target in GDB"
@@ -385,7 +387,7 @@ help:
 	@echo "  RUNNER=address|thread   run directly with the matching sanitizer build"
 	@echo "  VALGRIND_FLAGS=...      override Valgrind options"
 	@echo "  COMPUTE_SANITIZER_FLAGS=...  override Compute Sanitizer options (default: --tool memcheck)"
-	@echo "  NCU_FLAGS=...           Nsight Compute options (default: --export=all-kernels --launch-count=$(LAUNCH_COUNT) --kill=yes --set=basic --section=PmSampling)"
+	@echo "  NCU_FLAGS=...           Override Nsight Compute options (includes kernel name and launch filters by default)"
 	@echo "  NSYS_FLAGS=...          Nsight Systems command and options (default: profile --trace=cuda)"
 	@echo "  GDB_FLAGS=...           override GDB options"
 	@echo "  format              run clang-tidy --fix on all C++, CUDA, and header files"
@@ -399,7 +401,7 @@ help:
 	@echo '  ARGS="..."          arguments passed to run and run-<test-name>'
 	@echo "  RUNNER=$(RUNNER)  valgrind | compute-sanitizer | ncu | nsys | profile | gdb | address | thread"
 	@echo "  DEBUG=$(DEBUG)            available levels: $(DEBUG_LEVELS)"
-	@echo "  FEATURES=$(FEATURES)    comma-separated feature names (e.g. FOO,BAR)"
+	@echo "  FEATURES=$(FEATURES)    comma-separated features; scan: DYNAMIC_SCAN, NAIVE_CPU_SCAN, NAIVE_SCAN, LARGE_NAIVE_SCAN, LARGE_SWEEP_SCAN, or LARGE_SWEEP_PADDED_SCAN"
 	@echo "  MOUSE_MODE=$(MOUSE_MODE)        0: X11, 1: WSL, 2: Xpra"
 	@echo "  RENDERER=$(RENDERER)       CUDA | GL (selects render/ or renderGL/)"
 	@echo "  FORCE_GLX=$(FORCE_GLX)       1: use GLX without trying EGL"
@@ -408,7 +410,9 @@ help:
 	@echo "  SANITIZER=$(SANITIZER)  address | thread"
 	@echo "  VALGRIND_FLAGS=$(VALGRIND_FLAGS)"
 	@echo "  GDB_FLAGS=$(GDB_FLAGS)"
-	@echo "  LAUNCH_COUNT=$(LAUNCH_COUNT)  number of kernel launches to profile with NCU"
+	@echo "  LAUNCH_COUNT=$(LAUNCH_COUNT)  matching kernel launches to profile with NCU (0: until program exits)"
+	@echo "  LAUNCH_SKIP=$(LAUNCH_SKIP)    matching kernel launches to skip with NCU"
+	@echo "  KERNEL_NAME=$(KERNEL_NAME)  NCU kernel name or regex (default matches all kernels)"
 	@echo "  NCU=$(NCU) NCU_FLAGS=$(NCU_FLAGS)"
 	@echo "  NSYS=$(NSYS) NSYS_FLAGS=$(NSYS_FLAGS)"
 	@echo "  BACKEND=$(BACKEND)        cuda | zluda (zluda runs binaries with LD_LIBRARY_PATH=$(ZLUDA_DIR))"

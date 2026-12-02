@@ -14,7 +14,7 @@ constexpr int SCREEN_HEIGHT = 600;
 
 constexpr float WORLD_TICK_RATE = 0.0F;
 constexpr float RENDER_TICK_RATE = 60.0F;
-constexpr float INPUT_TICK_RATE = 0.0F;
+constexpr float INPUT_TICK_RATE = 10.0F;
 constexpr double PLAYER_SPEED = 0.5;
 
 constexpr float LIGHT_SOURCE_AMBIENT = 0.3F;

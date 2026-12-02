@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 __global__ void getFaceMasks(DeviceWorldView dwv, uint8_t *face_masks);
+__global__ void getVisibilityFlags(const uint8_t *face_masks, uint8_t *flags, unsigned size);
 __global__ void fillInstances(
     DeviceWorldView dwv, 
     const uint8_t *face_masks, 
@@ -45,8 +46,12 @@ DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
   KERNEL_CHECK_STREAM(this->render_stream);
 
   // (2)
+  DeviceBuffer<uint8_t> visibility_flags(world_size);
+  getVisibilityFlags<<<blocks, threads_per_block, 0, render_stream>>>(
+      face_masks.data(), visibility_flags.data(), static_cast<unsigned>(world_size));
+  KERNEL_CHECK_STREAM(render_stream);
   DeviceBuffer<uint32_t> offsets(world_size);
-  unsigned visible_ct = meep::scan::naive(face_masks, offsets, world_size, render_stream);
+  unsigned visible_ct = meep::scan::selected(visibility_flags, offsets, world_size, render_stream);
   KERNEL_CHECK_STREAM(this->render_stream);
 
   if(visible_ct == 0){
@@ -75,6 +80,11 @@ __global__ void getFaceMasks(DeviceWorldView dwv, uint8_t *face_masks){
   Cell cell = dwv.readCell(coords);
 
   face_masks[ind] = getFaceMask(dwv, coords, cell);
+}
+
+__global__ void getVisibilityFlags(const uint8_t *face_masks, uint8_t *flags, unsigned size){
+  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
+  if (ind < size) flags[ind] = face_masks[ind] != 0;
 }
 
 __global__ void fillInstances(
