@@ -186,10 +186,32 @@ Double buffering requires carry-forward writes or proof that skipped destination
 cells are current; clearing would erase state. In-place updates require disjoint
 tile-local accesses, ordered ticks, and exclusive access against rendering.
 
-Aging remains outside alpha: fuse it into the masked pass or run it separately.
-Cadence and ordering remain open; movement must carry age. Only rule-relevant
-age changes need wakeups (expiry alone if intermediate ages do not affect rules).
-A full-world aging pass retains full-world traffic even with sparse movement.
+Aging (`FEATURES=...,AGE`; nothing is compiled without it) is fused into
+`updateTile`. `Cell::state` is the age. On active tiles:
+1. On ticks where `tick % AGE_TICK_PERIOD == 0` (config.hpp, 8), every cell
+   ages by 1, saturating at 15.
+2. `ageTile` then applies lifecycles, before the face transition: a cell whose
+   element has lifetime L > 0 and age >= L becomes the next element at age 0.
+   The table is hardcoded in `state/lut.cu` and must match `lifecycles` in
+   `lut_gen.py`; `world_age` checks the generated `.lifecycle.bin`.
+3. The age LUT carries ages along as cells move.
+
+A tile is dirty if any byte changed **or** it is unsettled. Settled means every
+cell is at age 15 with no lifecycle. The settled rule keeps a tile awake
+between aging ticks while it still has aging to do. It also makes skipping
+exact: an inactive tile would neither age nor transform.
+
+Costs:
+- A freshly loaded world is fully awake for about 15 × 8 = 120 ticks.
+- After that, DIRTY builds pay almost nothing: 1WORLDBUF+DIRTY at 500³ goes
+  from 0.65 to 0.68 ms per tick.
+- `ageTile` runs only on aging ticks. A lifecycle can only expire right after
+  an increment, because the LUT resets ages to 0 when it changes an element.
+  On the GPU it works on four cells per 32-bit word, using `__byte_perm` for
+  the lifecycle lookup. With AGE, 1WORLDBUF full mode at 500³ costs 0.85 ms
+  (0.53 without AGE). The rest of the overhead is the AGE LUT path.
+- `run-world_age` checks every buffer model and DIRTY combination against a
+  full-update CPU reference. `world_blank` and `world_dirty` skip AGE builds.
 
 **Two GPU propagation designs.** Keep flags, pending maps, optional active IDs,
 and counts on the GPU. Use immutable input maps and separate output storage
@@ -286,6 +308,40 @@ every output cell is compared with an independently constructed blank CPU
 reference. Each tick waits and calls production swapBuffers. RTX 2070
 verification and Compute Sanitizer memcheck passed with zero errors/leaks.
 This establishes blank-world stability, not nonblank material behavior.
+
+### Tile-major storage (`MEEP_FEATURE_TILEMAJOR`, opt-in)
+
+The default layout is row-major padded (z fastest), so one tile spans four rows.
+With `FEATURES=...,TILEMAJOR`, `curr`/`next` are replaced by one buffer per tile
+phase, `tiles[p]`. Tile t of phase p owns bytes [8t, 8t+8) in cell order c.
+- The first tick of a phase (x faces) gathers each p-tile from `tiles[p^1]`
+  (source byte 7-c of q-tiles t-q and t+p per axis) and writes 8 contiguous
+  bytes.
+- The second tick (z faces) runs in place with one 64-bit load/store.
+- `swapBuffers` publishes `live_phase` instead of swapping pointers.
+- `readCell` takes the live buffer if that phase covers the cell, otherwise the
+  other buffer, so renderer kernels are unchanged.
+- Shell cells covered by only one phase are gathered from the tile's own
+  previous bytes, so LUTs that move BLOCK still match the CPU reference. Shell
+  edges and corners in no tile of either phase are never simulated.
+- With `DIRTY`, inactive tiles skip both ticks entirely; no carry-forward copy
+  is needed.
+
+`FEATURES=...,1WORLDBUF` (cannot combine with TILEMAJOR) keeps the default
+row-major layout but drops `curr`/`next`. Tiles update in place: inactive DIRTY
+tiles skip both the read and the write, and unchanged tiles are never stored.
+`swapBuffers` is a no-op. It gives up render/tick overlap through double
+buffering and assumes every rule reads only its own tile. On the mostly static
+benchmark worlds it is the fastest full-update model; see the plan notes before
+choosing a default.
+
+Ticker indices (DeviceWorldView dimensions, tile ids, kernel parameters) are
+`uint32_t` in every build, because GPUs have no 64-bit integer divide. The
+constructor rejects padded worlds over 2^32 cells.
+
+`run-world_dirty` compares against the full CPU reference in TILEMAJOR builds,
+with or without DIRTY. Design, measurements and lessons:
+`experiments/tick_ncu/TILEMAJOR_PLAN.md`.
 
 ## Thread and tile coordinate mapping
 

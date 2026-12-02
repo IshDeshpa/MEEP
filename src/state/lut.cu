@@ -9,7 +9,7 @@
 #include <filesystem>
 #include <vector>
 
-// Face encoding: material IDs in top-left, top-right, bottom-left, bottom-right order.
+// Face: material IDs in tl, tr, bl, br order.
 LUT::LUT(const char* f) : d_lut(nullptr), d_age_lut(nullptr), symmetry(false), age(false) {
     std::filesystem::path path(f);
 
@@ -199,8 +199,7 @@ AgeLUTEntry DeviceLUTView::lookupAge(FaceETile index) {
             (origins >> (mirrored_position * ORIGIN_BITS))
             & ORIGIN_MASK;
 
-        // Input-origin positions must also be reflected.
-        // The reset code remains unchanged.
+        // Reflect origin positions too; the reset code is unchanged.
         if (origin != RESET_ORIGIN_CODE) {
             origin ^= 1u;
         }
@@ -237,6 +236,78 @@ void unpackFace(FaceETile face, CubeTile& tile, unsigned tl, unsigned tr,
 
 #if MEEP_FEATURE_AGE
 
+// Cell lifecycles; unlisted elements never change. Keep in sync with
+// lut_gen.py (tests/world_age checks).
+struct LifecycleRule {
+    std::uint8_t element, next, lifetime;
+};
+constexpr LifecycleRule LIFECYCLE_RULES[] = {
+    {3 /* LAVA */,      2 /* EARTH */,  4},
+    {5 /* STEAM */,     0 /* AIR */,    8},
+    {6 /* FIRE */,      9 /* HOTAIR */, 3},
+    {8 /* ICE */,       1 /* WATER */,  9},
+    {9 /* HOTAIR */,    0 /* AIR */,    3},
+    {10 /* EXPLOSION */, 6 /* FIRE */,  2},
+};
+
+// Same byte as lut_gen.py's .lifecycle.bin: lifetime << 4 | next.
+static constexpr std::uint8_t lifecycleByte(unsigned element) {
+    for (const LifecycleRule& rule : LIFECYCLE_RULES)
+        if (rule.element == element)
+            return static_cast<std::uint8_t>((rule.lifetime << ELEMENT_ID_BITS) | rule.next);
+    return static_cast<std::uint8_t>(element); // Lifetime 0: stays itself.
+}
+
+static constexpr std::uint64_t packLifecycleWord(unsigned first_element) {
+    std::uint64_t word = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        word |= std::uint64_t{lifecycleByte(first_element + i)} << (8 * i);
+    return word;
+}
+
+// Table folded into two constants: lookups are shifts, no memory access.
+constexpr std::uint64_t LIFECYCLE_LO = packLifecycleWord(0); // Elements 0-7.
+constexpr std::uint64_t LIFECYCLE_HI = packLifecycleWord(8); // Elements 8-15.
+
+MEEP_HOST_DEVICE std::uint8_t lifecycleEntry(unsigned element) {
+    return static_cast<std::uint8_t>(
+        ((element < 8 ? LIFECYCLE_LO : LIFECYCLE_HI) >> (8 * (element & 7u))) & 0xffu);
+}
+MEEP_HOST_DEVICE unsigned lifecycleLifetime(unsigned element) {
+    return lifecycleEntry(element) >> ELEMENT_ID_BITS;
+}
+MEEP_HOST_DEVICE unsigned lifecycleNext(unsigned element) {
+    return lifecycleEntry(element) & (LUT_ELEMENT_COUNT - 1);
+}
+
+// Two __byte_perm (PRMT) lookups cover elements 0-7 and 8-15; element bit 3
+// picks per byte.
+__device__ std::uint32_t lifecycleEntries4(std::uint32_t elements) {
+    constexpr std::uint32_t table0 = static_cast<std::uint32_t>(LIFECYCLE_LO);       // 0-3
+    constexpr std::uint32_t table1 = static_cast<std::uint32_t>(LIFECYCLE_LO >> 32); // 4-7
+    constexpr std::uint32_t table2 = static_cast<std::uint32_t>(LIFECYCLE_HI);       // 8-11
+    constexpr std::uint32_t table3 = static_cast<std::uint32_t>(LIFECYCLE_HI >> 32); // 12-15
+    // Selector nibble i = low 3 bits of byte i's element.
+    const std::uint32_t low3 = elements & 0x07070707u;
+    const std::uint32_t spread = low3 | (low3 >> 4);
+    const std::uint32_t selector = (spread & 0xFFu) | ((spread >> 8) & 0xFF00u);
+    const std::uint32_t from_low = __byte_perm(table0, table1, selector);
+    const std::uint32_t from_high = __byte_perm(table2, table3, selector);
+    const std::uint32_t use_high = ((elements >> 3) & 0x01010101u) * 0xFFu;
+    return (from_low & ~use_high) | (from_high & use_high);
+}
+
+static constexpr bool lifecycleRulesValid() {
+    for (const LifecycleRule& rule : LIFECYCLE_RULES)
+        if (rule.element >= LUT_ELEMENT_COUNT || rule.next >= LUT_ELEMENT_COUNT ||
+            rule.lifetime < 1 || rule.lifetime > MAX_CELL_AGE)
+            return false;
+    return true;
+}
+static_assert(lifecycleRulesValid(), "Lifecycle element or lifetime out of range");
+static_assert(lifecycleByte(3) == ((4u << ELEMENT_ID_BITS) | 2u), "LAVA -> EARTH at 4");
+static_assert(lifecycleByte(0) == 0u, "AIR never changes");
+
 MEEP_HOST_DEVICE
 void unpackAgeFace(
     AgeLUTEntry entry,
@@ -249,13 +320,12 @@ void unpackAgeFace(
         tl, tr, bl, br
     };
 
-    // Snapshot the input cells before writing any outputs.
-    const Cell originals[CELLS_PER_FACE] = {
-        input.cells[tl],
-        input.cells[tr],
-        input.cells[bl],
-        input.cells[br]
-    };
+    // Snapshot input ages first; ternaries, not a runtime-indexed array,
+    // keep them out of local memory.
+    const unsigned age_tl = input.cells[tl].state;
+    const unsigned age_tr = input.cells[tr].state;
+    const unsigned age_bl = input.cells[bl].state;
+    const unsigned age_br = input.cells[br].state;
 
     constexpr unsigned element_mask = LUT_ELEMENT_COUNT - 1;
 
@@ -280,11 +350,13 @@ void unpackAgeFace(
 
         destination.elem = static_cast<Element>(element);
 
-        if (origin == RESET_ORIGIN_CODE) {
-            destination.state = 0;
-        } else {
-            destination.state = originals[origin].state;
-        }
+        // Origins 0-3 = tl, tr, bl, br; RESET_ORIGIN_CODE = age 0.
+        const unsigned age =
+            origin == 0 ? age_tl :
+            origin == 1 ? age_tr :
+            origin == 2 ? age_bl :
+            origin == 3 ? age_br : 0u;
+        destination.state = static_cast<std::uint8_t>(age);
     }
 }
 

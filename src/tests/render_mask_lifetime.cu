@@ -66,8 +66,7 @@ int main() {
     if ((x - 10) * (x - 10) + (y - 10) * (y - 10) + (z - 10) * (z - 10) <= 25)
       world.world[world.index(x, y, z)].elem = Element::WATER;
   }
-  const auto world_bytes = world.n_pad * world.m_pad * world.k_pad * sizeof(Cell);
-  CUDA_CHECK(cudaMemcpy(world.d_curr, world.world, world_bytes, cudaMemcpyHostToDevice));
+  world.uploadWorld();
   for (std::size_t frame = 0; frame < captures; ++frame) {
     require(stateToWorldLaunch(world), "Expected a nonempty sphere snapshot");
     require(Renderer::instance().entities->size() == 222, "Unexpected visible sphere-cell count");

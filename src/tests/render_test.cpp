@@ -29,8 +29,7 @@ int main() {
     world(Coord(2, 0, 1)) = Cell{Element::EMITTER, 0};
     world(Coord(3, 0, 1)) = Cell{Element::VOID, 0};
 
-    const auto bytes = world.n_pad * world.m_pad * world.k_pad * sizeof(Cell);
-    CUDA_CHECK(cudaMemcpy(world.d_curr, world.world, bytes, cudaMemcpyHostToDevice));
+    world.uploadWorld();
 
     Camera& camera = Camera::instance();
     const glm::dvec3 pos(-3.0, 3.0, 5.0);

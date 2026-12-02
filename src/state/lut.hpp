@@ -71,6 +71,20 @@ inline constexpr std::size_t AGE_FACE_LUT_SIZE =
 inline constexpr std::size_t AGE_SYMMETRY_LUT_SIZE =
     SYMMETRY_LUT_ELEMS * sizeof(AgeLUTEntry);
 
+#if MEEP_FEATURE_AGE
+// Cell::state holds the cell's age, saturating at MAX_CELL_AGE.
+inline constexpr unsigned CELL_AGE_BITS = 4;
+inline constexpr unsigned MAX_CELL_AGE = (1u << CELL_AGE_BITS) - 1u;
+
+// At age >= lifetime (0 = never), a cell becomes `next` at age 0.
+// Entry byte = lifetime << 4 | next, matching lut_gen.py's .lifecycle.bin.
+MEEP_HOST_DEVICE std::uint8_t lifecycleEntry(unsigned element);
+MEEP_HOST_DEVICE unsigned lifecycleLifetime(unsigned element);
+MEEP_HOST_DEVICE unsigned lifecycleNext(unsigned element);
+// lifecycleEntry for four elements, one per byte (high nibbles zero).
+MEEP_DEVICE std::uint32_t lifecycleEntries4(std::uint32_t elements);
+#endif
+
 constexpr FaceETile cell0 = 0xF000;
 constexpr FaceETile cell1 = 0x0F00;
 constexpr FaceETile cell2 = 0x00F0;
@@ -104,7 +118,7 @@ struct DeviceLUTView {
     // Existing no-age lookup.
     MEEP_HOST_DEVICE FaceETile lookup(FaceETile index);
 
-    // New lookup returning elements plus age-origin metadata.
+    // Elements plus age-origin metadata.
     MEEP_HOST_DEVICE AgeLUTEntry lookupAge(FaceETile index);
 };
 

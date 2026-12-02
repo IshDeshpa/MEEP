@@ -153,6 +153,8 @@ ELEMENT_ID_BITS = 4
 FACE_ELEMENT_BITS = CELLS_PER_FACE * ELEMENT_ID_BITS
 FACE_ELEMENT_MASK = (1 << FACE_ELEMENT_BITS) - 1
 
+# Keep in sync with LIFECYCLE_RULES in state/lut.cu (the simulation uses that
+# hardcoded copy; tests/world_age checks this file's .lifecycle.bin against it).
 lifecycles = {
     Elem.LAVA: (Elem.EARTH, 4),
     Elem.STEAM: (Elem.AIR, 8),
