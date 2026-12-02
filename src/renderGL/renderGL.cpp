@@ -35,7 +35,7 @@ void renderTick(std::stop_token stop_token, GameWindow &window,
 
     renderer.render(world, world_mutex);
 
-    window.present();
+    window.present(renderer);
     render_tick.incAndWait(start);
   }
 }
@@ -62,18 +62,18 @@ void RendererGL::render(WorldState &ws, std::mutex &world_mutex){
     transparent_instances_sorted->setSize(0);
   }
   
-  glUseProgram(this->program);
+  glUseProgram(this->main_program);
 
   glm::mat4 vp = glm::mat4(CameraGL::instance().getP()) * view;
-  GLint vp_location = glGetUniformLocation(program, "uVP");
+  GLint vp_location = glGetUniformLocation(main_program, "uVP");
 
   // give the shader VP
   glUniformMatrix4fv(vp_location, 1, GL_FALSE, glm::value_ptr(vp));
   
   glm::vec3 light_loc = this->ls.loc;
-  GLint light_loc_location = glGetUniformLocation(program, "uLightLoc");
-  GLint light_ambient_location = glGetUniformLocation(program, "uLightAmbient");
-  GLint light_intensity_location = glGetUniformLocation(program, "uLightIntensity");
+  GLint light_loc_location = glGetUniformLocation(main_program, "uLightLoc");
+  GLint light_ambient_location = glGetUniformLocation(main_program, "uLightAmbient");
+  GLint light_intensity_location = glGetUniformLocation(main_program, "uLightIntensity");
 
   // give the fragment shader light info
   glUniform3fv(light_loc_location, 1, glm::value_ptr(light_loc));
@@ -111,9 +111,28 @@ void RendererGL::render(WorldState &ws, std::mutex &world_mutex){
   glDepthMask(GL_TRUE);
   glDisable(GL_BLEND);
 
-  // disable shit
   glBindVertexArray(0);
   glUseProgram(0);
+}
+
+void RendererGL::packFrame(){
+  glBindFramebuffer(GL_FRAMEBUFFER, copy_framebuffer);
+  glViewport(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+  glDisable(GL_DEPTH_TEST);
+  glDisable(GL_BLEND);
+  glDisable(GL_CULL_FACE);
+  glUseProgram(this->copy_program);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, GameWindow::instance().sceneColorTexture());
+  glUniform1i(glGetUniformLocation(copy_program, "uScene"), 0);
+  glBindVertexArray(copy_vao);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glBindVertexArray(0);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glUseProgram(0);
+
+  glEnable(GL_DEPTH_TEST);
+  glEnable(GL_CULL_FACE);
 }
 
 RendererGL &RendererGL::instance(){
@@ -135,8 +154,19 @@ GLuint RendererGL::compileShader(GLenum type, const std::string &source){
   const auto version_end = source.find('\n');
   if (version_end == std::string::npos)
     throw std::runtime_error("Shader source is missing a #version line");
+  std::string constants;
+  if (type == GL_FRAGMENT_SHADER) {
+    const auto bits = GameWindow::instance().colorBits();
+    const auto shifts = GameWindow::instance().colorShifts();
+    auto declaration = [](const char *name, const std::array<GLuint, 3> &values) {
+      return std::string("const uvec3 ") + name + " = uvec3(" +
+          std::to_string(values[0]) + "u, " + std::to_string(values[1]) + "u, " +
+          std::to_string(values[2]) + "u);\n";
+    };
+    constants = declaration("uColorBits", bits) + declaration("uColorShifts", shifts);
+  }
   const std::string shader_source = source.substr(0, version_end + 1) +
-      MEEP_SHADER_DEFINES "\n#line 2\n" + source.substr(version_end + 1);
+      MEEP_SHADER_DEFINES "\n" + constants + "#line 2\n" + source.substr(version_end + 1);
   GLuint shader = glCreateShader(type);
   if (!shader) throw std::runtime_error("Unable to create shader");
   const char *text = shader_source.c_str();
@@ -200,8 +230,31 @@ RendererGL::RendererGL() : cube(Cube::vertices, Cube::indices){
 
     const auto vertex_source = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/vert.glsl");
     const auto fragment_source = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/frag.glsl");
-    program = createProgram(vertex_source, fragment_source);
+
+    const auto vertex_source_2 = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/vert2.glsl");
+    const auto fragment_source_2 = loadShaderSource(MEEP_SRC_DIR "/renderGL/shaders/frag2.glsl");
+
+    this->main_program = createProgram(vertex_source, fragment_source);
+    this->copy_program = createProgram(vertex_source_2, fragment_source_2);
+    glGenVertexArrays(1, &copy_vao);
+    glGenFramebuffers(1, &copy_framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, copy_framebuffer);
+    glGenTextures(1, &copy_texture);
+    glBindTexture(GL_TEXTURE_2D, copy_texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R32UI, SCREEN_WIDTH, SCREEN_HEIGHT, 0,
+                 GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, copy_texture, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+      throw std::runtime_error("Copy framebuffer is incomplete");
+    GameWindow::instance().bindFramebuffer();
   } catch (...) {
+    if (copy_vao) glDeleteVertexArrays(1, &copy_vao);
+    if (copy_texture) glDeleteTextures(1, &copy_texture);
+    if (copy_framebuffer) glDeleteFramebuffers(1, &copy_framebuffer);
+    if (copy_program) glDeleteProgram(copy_program);
+    if (main_program) glDeleteProgram(main_program);
     opaque_instances.reset();
     transparent_instances_sorted.reset();
     cudaStreamDestroy(render_stream);
@@ -269,7 +322,12 @@ RendererGL::RendererGL() : cube(Cube::vertices, Cube::indices){
 }
 
 RendererGL::~RendererGL(){
-  if (program) glDeleteProgram(program);
+  if (copy_vao) glDeleteVertexArrays(1, &copy_vao);
+  if (copy_texture) glDeleteTextures(1, &copy_texture);
+  if (copy_framebuffer) glDeleteFramebuffers(1, &copy_framebuffer);
+  if (main_program) glDeleteProgram(main_program);
+  if (copy_program) glDeleteProgram(copy_program);
+
   opaque_instances.reset();
   transparent_instances_sorted.reset();
   if (render_stream) cudaStreamDestroy(render_stream);

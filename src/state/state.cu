@@ -18,10 +18,19 @@ static_assert(THREADS_PER_BLOCK > 0 && THREADS_PER_BLOCK % 32 == 0);
 __global__ static void gatherActiveTiles(DeviceWorldView buffers, uint32_t tile_count,
                                          uint32_t tile_phase);
 #endif
+// AGE builds pass the kernel one extra argument: whether this tick ages cells.
+#if MEEP_FEATURE_AGE
+#define MEEP_AGE_PARAM , uint32_t age_step
+#define MEEP_AGE_ARG , age_step
+#else
+#define MEEP_AGE_PARAM
+#define MEEP_AGE_ARG
+#endif
+
 __device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase);
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
-                                  uint32_t face_phase);
+                                  uint32_t face_phase MEEP_AGE_PARAM);
 
 static_assert(FACE_TRANSITION && !CUBE_TRANSITION,
               "Only face transitions are implemented");
@@ -405,6 +414,88 @@ bool DeviceWorldView::checkTileDirty(uint32_t tile_id) const noexcept {
 }
 #endif
 
+#if MEEP_FEATURE_AGE
+// Before each face transition: age every cell by one (saturating) when
+// age_step, then apply lifecycles. A cell whose element has lifetime L > 0 and
+// age >= L becomes the element's next element at age 0.
+#ifdef __CUDA_ARCH__
+// SWAR over four cells per 32-bit word. A cell byte is age << 4 | element
+// (bitfield order; tests/world_age checks it). Ages stay <= 16 per byte and
+// lifetimes <= 15, so no add or subtract carries across bytes.
+__device__ __forceinline__ static uint32_t ageWord(uint32_t word, bool age_step) {
+    const uint32_t elements = word & 0x0F0F0F0Fu;
+    uint32_t ages = (word >> 4) & 0x0F0F0F0Fu;
+    if (age_step) {
+        ages += 0x01010101u;
+        ages -= (ages >> 4) & 0x01010101u; // 16 -> 15: saturate.
+    }
+    const uint32_t entries = lifecycleEntries4(elements);
+    const uint32_t lifetimes = (entries >> 4) & 0x0F0F0F0Fu;
+    // Byte bit 7: age >= lifetime, and lifetime != 0.
+    const uint32_t expired = ((ages | 0x80808080u) - lifetimes) &
+                             (lifetimes + 0x7F7F7F7Fu) & 0x80808080u;
+    const uint32_t expired_bytes = (expired >> 7) * 0xFFu;
+    // Expired cells become their next element at age 0.
+    return (((ages << 4) | elements) & ~expired_bytes) |
+           (entries & 0x0F0F0F0Fu & expired_bytes);
+}
+
+__device__ __forceinline__ static bool wordSettled(uint32_t word) {
+    return (word & 0xF0F0F0F0u) == 0xF0F0F0F0u &&
+           (lifecycleEntries4(word & 0x0F0F0F0Fu) & 0xF0F0F0F0u) == 0;
+}
+#endif
+
+__host__ __device__
+CubeTile ageTile(CubeTile tile, bool age_step) noexcept {
+#ifdef __CUDA_ARCH__
+    uint32_t low, high;
+    memcpy(&low, &tile.cells[0], sizeof(low));
+    memcpy(&high, &tile.cells[4], sizeof(high));
+    low = ageWord(low, age_step);
+    high = ageWord(high, age_step);
+    memcpy(&tile.cells[0], &low, sizeof(low));
+    memcpy(&tile.cells[4], &high, sizeof(high));
+    return tile;
+#else
+    // Host (and reference) path: one cell at a time.
+    for (unsigned c = 0; c < 8; ++c) {
+        Cell& cell = tile.cells[c];
+        unsigned age = cell.state;
+        if (age_step && age < MAX_CELL_AGE) ++age;
+        const unsigned element = static_cast<unsigned>(cell.elem);
+        const unsigned lifetime = lifecycleLifetime(element);
+        if (lifetime != 0 && age >= lifetime) {
+            cell.elem = static_cast<Element>(lifecycleNext(element));
+            age = 0;
+        }
+        cell.state = static_cast<std::uint8_t>(age);
+    }
+    return tile;
+#endif
+}
+
+// Settled: no cell can still age or transform, i.e. every cell is at
+// MAX_CELL_AGE and its element has no lifecycle. Unsettled tiles stay dirty.
+__host__ __device__
+bool tileSettled(const CubeTile& tile) noexcept {
+#ifdef __CUDA_ARCH__
+    uint32_t low, high;
+    memcpy(&low, &tile.cells[0], sizeof(low));
+    memcpy(&high, &tile.cells[4], sizeof(high));
+    return wordSettled(low) && wordSettled(high);
+#else
+    for (unsigned c = 0; c < 8; ++c) {
+        const Cell cell = tile.cells[c];
+        if (cell.state != MAX_CELL_AGE ||
+            lifecycleLifetime(static_cast<unsigned>(cell.elem)) != 0)
+            return false;
+    }
+    return true;
+#endif
+}
+#endif
+
 // DeviceWorldView: padded indexing and tile access.
 __host__ __device__
 uint32_t DeviceWorldView::index(uint32_t x, uint32_t y, uint32_t z) const noexcept {
@@ -574,8 +665,11 @@ void WorldState::updateWorld(std::size_t tick, LUT& lut) {
         return;
 
     const uint32_t blocks = 1 + (tile_count - 1) / THREADS_PER_BLOCK;
+#if MEEP_FEATURE_AGE
+    const uint32_t age_step = (tick % AGE_TICK_PERIOD) == 0;
+#endif
     updateTile<<<blocks, THREADS_PER_BLOCK, 0, world_tick_stream>>>(
-        device_view, lut.deviceView(), tile_count, tile_phase, face_phase);
+        device_view, lut.deviceView(), tile_count, tile_phase, face_phase MEEP_AGE_ARG);
     CUDA_CHECK(cudaGetLastError()); // Checks submission, not GPU completion.
 }
 
@@ -653,11 +747,33 @@ __global__ static void gatherActiveTiles(DeviceWorldView buffers, uint32_t tile_
 }
 #endif
 
-#ifndef MEEP_WORLD_DOUBLE_BUFFER
+#if !defined(MEEP_WORLD_DOUBLE_BUFFER) || (MEEP_FEATURE_AGE && defined(MEEP_FEATURE_DIRTY))
 __device__ __forceinline__ static uint64_t tileToBits(const CubeTile& tile) {
     uint64_t bits;
     memcpy(&bits, &tile, sizeof(bits));
     return bits;
+}
+#endif
+
+// One tile step: (AGE) aging and lifecycles first, then the face transition.
+__device__ __forceinline__ static CubeTile advanceTile(DeviceLUTView lut, CubeTile tile,
+                                                      uint32_t face_phase MEEP_AGE_PARAM) {
+#if MEEP_FEATURE_AGE
+    // Ages only move on aging ticks, and a lifecycle can only expire right after
+    // an increment (the LUT resets ages to 0 when it changes an element), so
+    // other ticks skip aging entirely. Uniform per launch: no divergence.
+    if (age_step) tile = ageTile(tile, true);
+#endif
+    return stateTransition(lut, tile, face_phase);
+}
+
+#if MEEP_FEATURE_AGE && defined(MEEP_FEATURE_DIRTY) && !defined(MEEP_FEATURE_TILEMAJOR)
+// AGE dirty rule: any byte changed (aging, movement, element) or a cell can
+// still age or transform. Aging happens only every AGE_TICK_PERIOD ticks, so
+// an unchanged but unsettled tile must stay awake for the next aging tick.
+__device__ __forceinline__ static bool tileDirty(const CubeTile& before,
+                                                 const CubeTile& after) {
+    return tileToBits(after) != tileToBits(before) || !tileSettled(after);
 }
 #endif
 
@@ -721,7 +837,7 @@ __device__ __forceinline__ static uint64_t gatherTileBits(
 
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
-                                  uint32_t face_phase) {
+                                  uint32_t face_phase MEEP_AGE_PARAM) {
     const uint32_t tile_id = blockIdx.x * blockDim.x + threadIdx.x;
     // No early return: every lane must reach the warp ballot below.
     const bool in_range = tile_id < tile_count;
@@ -749,13 +865,20 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
             before = loadTileBits(own, tile_id);
         }
         const CubeTile tile = bitsToTile(before);
-        const CubeTile next_tile = stateTransition(lut, tile, face_phase);
+        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_ARG);
         const uint64_t after = tileToBits(next_tile);
         // The gather tick must write: tiles[tile_phase] may hold stale cells.
         if (face_phase == 0 || after != before)
             storeTileBits(own, tile_id, after);
 #ifdef MEEP_FEATURE_DIRTY
-        dirty = next_tile != tile;
+        // Full-byte compare, not material-only operator==: skipping a tile
+        // relies on tiles[p] being current, so state-only changes (AGE moves
+        // ages with their cells) must also wake the overlapping tiles.
+#if MEEP_FEATURE_AGE
+        dirty = after != before || !tileSettled(next_tile);
+#else
+        dirty = after != before;
+#endif
 #endif
     }
 
@@ -776,7 +899,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 // before writing them, so no thread observes another's partial update.
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
-                                  uint32_t face_phase) {
+                                  uint32_t face_phase MEEP_AGE_PARAM) {
     const uint32_t tile_id = blockIdx.x * blockDim.x + threadIdx.x;
     // No early return: every lane must reach the warp ballot below.
     const bool in_range = tile_id < tile_count;
@@ -796,12 +919,16 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                            static_cast<int>(2 * ty + tile_phase) - 1,
                            static_cast<int>(2 * tz + tile_phase) - 1);
         const CubeTile tile = buffers.readTile(origin);
-        const CubeTile next_tile = stateTransition(lut, tile, face_phase);
+        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_ARG);
         // Unchanged tiles (any byte, state bits included) need no store.
         if (tileToBits(next_tile) != tileToBits(tile))
             buffers.writeTile(origin, next_tile);
 #ifdef MEEP_FEATURE_DIRTY
+#if MEEP_FEATURE_AGE
+        dirty = tileDirty(tile, next_tile);
+#else
         dirty = next_tile != tile;
+#endif
 #endif
     }
 
@@ -820,7 +947,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 #else
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
-                                  uint32_t face_phase) {
+                                  uint32_t face_phase MEEP_AGE_PARAM) {
     const uint32_t tile_id = blockIdx.x * blockDim.x + threadIdx.x;
     if (tile_id >= tile_count)
         return;
@@ -841,15 +968,20 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 
     const CubeTile tile = buffers.readTile(origin);
 #ifdef MEEP_FEATURE_DIRTY
-    const CubeTile next_tile = active ? stateTransition(lut, tile, face_phase) : tile;
+    const CubeTile next_tile = active ? advanceTile(lut, tile, face_phase MEEP_AGE_ARG) : tile;
 #else
-    const CubeTile next_tile = stateTransition(lut, tile, face_phase);
+    const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_ARG);
 #endif
     // Sleeping tiles still carry their complete Cell state into the next buffer.
     buffers.writeTile(origin, next_tile);
 
 #ifdef MEEP_FEATURE_DIRTY
+#if MEEP_FEATURE_AGE
+    // Inactive tiles are settled and unchanged by construction.
+    const bool dirty = active && tileDirty(tile, next_tile);
+#else
     const bool dirty = next_tile != tile;
+#endif
     const unsigned ballot = __ballot_sync(0xffffffffu, dirty);
     if ((threadIdx.x & 31u) == 0) {
         if (face_phase == 0)
@@ -862,23 +994,53 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 #endif // buffer model
 
 __device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase) {
-    CubeTile next_tile = tile; // Keep reserved state bits initialized.
-    FaceETile face_0, face_1;
+    // Start from the input so unpacked faces only overwrite their own cells.
+    CubeTile next_tile = tile;
 
-    if (face_phase == 0) { // x faces
-        face_0 = packFace(tile, 2, 3, 0, 1);
-        face_1 = packFace(tile, 6, 7, 4, 5);
-        face_0 = lut.lookup(face_0);
-        face_1 = lut.lookup(face_1);
-        unpackFace(face_0, next_tile, 2, 3, 0, 1);
-        unpackFace(face_1, next_tile, 6, 7, 4, 5);
-    } else {              // z faces
-        face_0 = packFace(tile, 3, 7, 1, 5);
-        face_1 = packFace(tile, 2, 6, 0, 4);
-        face_0 = lut.lookup(face_0);
-        face_1 = lut.lookup(face_1);
-        unpackFace(face_0, next_tile, 3, 7, 1, 5);
-        unpackFace(face_1, next_tile, 2, 6, 0, 4);
+    if (face_phase == 0) { // X faces
+        const FaceETile face_0 = packFace(tile, 2, 3, 0, 1);
+        const FaceETile face_1 = packFace(tile, 6, 7, 4, 5);
+
+#if MEEP_FEATURE_AGE
+        unpackAgeFace(
+            lut.lookupAge(face_0),
+            tile, next_tile, 2, 3, 0, 1);
+
+        unpackAgeFace(
+            lut.lookupAge(face_1),
+            tile, next_tile, 6, 7, 4, 5);
+#else
+        unpackFace(
+            lut.lookup(face_0),
+            next_tile, 2, 3, 0, 1);
+
+        unpackFace(
+            lut.lookup(face_1),
+            next_tile, 6, 7, 4, 5);
+#endif
+
+    } else { // Z faces
+        const FaceETile face_0 = packFace(tile, 3, 7, 1, 5);
+        const FaceETile face_1 = packFace(tile, 2, 6, 0, 4);
+
+#if MEEP_FEATURE_AGE
+        unpackAgeFace(
+            lut.lookupAge(face_0),
+            tile, next_tile, 3, 7, 1, 5);
+
+        unpackAgeFace(
+            lut.lookupAge(face_1),
+            tile, next_tile, 2, 6, 0, 4);
+#else
+        unpackFace(
+            lut.lookup(face_0),
+            next_tile, 3, 7, 1, 5);
+
+        unpackFace(
+            lut.lookup(face_1),
+            next_tile, 2, 6, 0, 4);
+#endif
     }
+
     return next_tile;
 }

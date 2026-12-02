@@ -52,6 +52,17 @@ struct alignas(8) CubeTile {
 struct CubeTile { Cell cells[8]; };
 #endif
 static_assert(sizeof(Cell) == 1);
+
+#if MEEP_FEATURE_AGE
+// On aging ticks, before the face transition: age every cell by one
+// (saturating) when age_step, then apply lifecycles (lut.hpp). The device path
+// works on four cells per 32-bit word and assumes a cell byte is
+// age << 4 | element (tests/world_age checks the layout).
+MEEP_HOST_DEVICE CubeTile ageTile(CubeTile tile, bool age_step) noexcept;
+// Settled: every cell is at MAX_CELL_AGE and has no lifecycle, so the tile can
+// no longer age or transform. Unsettled tiles stay dirty.
+MEEP_HOST_DEVICE bool tileSettled(const CubeTile& tile) noexcept;
+#endif
 static_assert(sizeof(CubeTile) == 8 * sizeof(Cell));
 
 // Ticker-side indices are 32-bit: GPUs have no hardware 64-bit integer divide,

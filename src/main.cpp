@@ -17,6 +17,7 @@ using Camera = CameraGL;
 #include <cmath>
 #include <exception>
 #include <future>
+#include <filesystem>
 #include <glm/geometric.hpp>
 #include <iostream>
 #include <memory>
@@ -76,6 +77,12 @@ void inputTick(std::stop_token stop_token, GameWindow& window, Camera& camera,
                double mouse_sensitivity) {
   while (!stop_token.stop_requested()) {
     const time_point start = Clock::now();
+
+    if (INPUT_TICK_RATE <= 0.0F) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      continue;
+    }
+
     inputUpdate(window, camera, mouse_sensitivity);
     input_tick.incAndWait(start);
   }
@@ -222,6 +229,10 @@ int main(int argc, char* argv[]){
     Renderer& renderer = Renderer::instance();
 #endif
     Camera& camera = Camera::instance();
+    if (world_path && std::filesystem::path(world_path).filename() == "elem_spheres.bin") {
+      camera.setPose(ELEM_SPHERES_CAMERA_POSITION,
+                     ELEM_SPHERES_CAMERA_TARGET - ELEM_SPHERES_CAMERA_POSITION);
+    }
 
     // start world running function
     //    needs to take tick rate, which can be changed by user during runtime, into account. 

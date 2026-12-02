@@ -6,6 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 SRC=../../src
+LUT=${LUT:-$SRC/build/lut_a0_p0_s0.bin}  # Makefile names LUTs by AGE/PROBABILITY/SYMMETRY
 NCU=${NCU:-/usr/local/cuda/bin/ncu}
 SET=${SET:-full}
 PROFILE_START=${PROFILE_START:-200}
@@ -18,7 +19,7 @@ for size in $SIZES; do
   if [[ $size == base ]]; then world=$SRC/worlds/elem_spheres.bin; else world=$SRC/worlds/elem_spheres_${size}x${size}x${size}.bin; fi
   for variant in $VARIANTS; do
     "$NCU" --set "$SET" --profile-from-start off -f -o "$OUT/${variant}_${size}" \
-      ./bin/tick_bench_$variant --world "$world" --lut "$SRC/build/lut.bin" \
+      ./bin/tick_bench_$variant --world "$world" --lut "$LUT" \
       --ticks $((PROFILE_START + PROFILE_COUNT + 2)) --profile-ticks "$PROFILE_START:$PROFILE_COUNT" --label "$size"
   done
 done

@@ -1,55 +1,220 @@
 #include "lut.hpp"
 #include "state.hpp"
 #include "extra/check.hpp"
-
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
 #include <cuda_runtime.h>
 #include <fstream>
 #include <filesystem>
+#include <vector>
 
 // Face encoding: material IDs in top-left, top-right, bottom-left, bottom-right order.
-LUT::LUT(const char* f) : d_lut(nullptr) {
+LUT::LUT(const char* f) : d_lut(nullptr), d_age_lut(nullptr), symmetry(false), age(false) {
     std::filesystem::path path(f);
+
     if (!std::filesystem::exists(path)) {
         throw std::runtime_error("LUT file does not exist: " + path.string());
-    } else if (std::filesystem::file_size(path) != FACE_LUT_SIZE) {
-        throw std::runtime_error("LUT file has incorrect size: " + path.string());
     }
+
+    const auto file_bytes = std::filesystem::file_size(path);
+
+    if (file_bytes == FACE_LUT_SIZE) {
+        age = false;
+        symmetry = false;
+    } else if (file_bytes == SYMMETRY_LUT_SIZE) {
+        age = false;
+        symmetry = true;
+    } else if (file_bytes == AGE_FACE_LUT_SIZE) {
+        age = true;
+        symmetry = false;
+    } else if (file_bytes == AGE_SYMMETRY_LUT_SIZE) {
+        age = true;
+        symmetry = true;
+    } else {
+        throw std::runtime_error(
+            "LUT file has incorrect size: " + path.string());
+    }
+
+    if (age != (MEEP_FEATURE_AGE != 0)) {
+        throw std::runtime_error(
+            "LUT age format does not match this build's AGE setting");
+    }
+
+    if (symmetry != (MEEP_FEATURE_SYMMETRY != 0)) {
+        throw std::runtime_error(
+            "LUT symmetry format does not match this build's SYM setting");
+    }
+
+    const std::size_t bytes =
+        static_cast<std::size_t>(file_bytes);
 
     std::ifstream file(path, std::ios::binary);
     if (!file) {
-        throw std::runtime_error("Failed to open LUT file: " + path.string());
+        throw std::runtime_error(
+            "Failed to open LUT file: " + path.string());
     }
 
-    FaceETile* h_lut = nullptr;
+    std::vector<char> host_data(bytes);
+
+    if (!file.read(host_data.data(),
+                   static_cast<std::streamsize>(bytes))) {
+        throw std::runtime_error(
+            "Failed to read LUT file: " + path.string());
+    }
+
     try {
-        CUDA_CHECK(cudaMalloc(&d_lut, FACE_LUT_SIZE));
-        h_lut = new FaceETile[FACE_LUT_ELEMS];
-        if(!file.read(reinterpret_cast<char*>(h_lut), FACE_LUT_SIZE)) {
-            throw std::runtime_error("Failed to read LUT file: " + path.string());
+        if (age) {
+            CUDA_CHECK(cudaMalloc(&d_age_lut, bytes));
+            CUDA_CHECK(cudaMemcpy(
+                d_age_lut, host_data.data(), bytes,
+                cudaMemcpyHostToDevice));
+        } else {
+            CUDA_CHECK(cudaMalloc(&d_lut, bytes));
+            CUDA_CHECK(cudaMemcpy(
+                d_lut, host_data.data(), bytes,
+                cudaMemcpyHostToDevice));
         }
-        CUDA_CHECK(cudaMemcpy(d_lut, h_lut, FACE_LUT_SIZE, cudaMemcpyHostToDevice));
     } catch (...) {
-        // Construction failure does not run the destructor.
-        if (h_lut) delete[] h_lut;
         if (d_lut) cudaFree(d_lut);
+        if (d_age_lut) cudaFree(d_age_lut);
+
         d_lut = nullptr;
+        d_age_lut = nullptr;
         throw;
     }
-    if (h_lut) delete[] h_lut;
-};
+}
 
 LUT::~LUT() {
-    cudaFree(d_lut);
+    if (d_lut) cudaFree(d_lut);
+    if (d_age_lut) cudaFree(d_age_lut);
 }
 
 DeviceLUTView LUT::deviceView() const {
-    return {d_lut};
+    return {d_lut, symmetry, d_age_lut, age};
 }
 
 MEEP_HOST_DEVICE
 FaceETile DeviceLUTView::lookup(FaceETile index) {
-    return lut[index];
+    // Preserve the naive direct lookup.
+    #if !MEEP_FEATURE_SYMMETRY
+        return lut[index];
+    #else
+
+    constexpr unsigned mask = LUT_ELEMENT_COUNT - 1;
+    constexpr unsigned bits = ELEMENT_ID_BITS;
+
+    const unsigned a = (index >> (3 * bits)) & mask;
+    const unsigned b = (index >> (2 * bits)) & mask;
+    const unsigned c = (index >> bits) & mask;
+    const unsigned d = index & mask;
+
+    unsigned left = a * LUT_ELEMENT_COUNT + c;
+    unsigned right = b * LUT_ELEMENT_COUNT + d;
+
+    const bool was_mirrored = left > right;
+
+    if (was_mirrored) {
+        const unsigned temp = left;
+        left = right;
+        right = temp;
+    }
+
+    // Same compact indexing formula as Python.
+    const unsigned compact_index =
+        right * (right + 1) / 2 + left;
+
+    const FaceETile output = lut[compact_index];
+
+    if (!was_mirrored) {
+        return output;
+    }
+
+    // Swap the columns to restore the original orientation.
+    return static_cast<FaceETile>(
+        ((output & cell0) >> bits) |
+        ((output & cell1) << bits) |
+        ((output & cell2) >> bits) |
+        ((output & cell3) << bits)
+    );
+    #endif
 }
+
+#if MEEP_FEATURE_AGE
+
+MEEP_HOST_DEVICE
+AgeLUTEntry DeviceLUTView::lookupAge(FaceETile index) {
+    // Full age-enabled table: direct lookup.
+    #if !MEEP_FEATURE_SYMMETRY
+        return age_lut[index];
+    #else
+    constexpr unsigned mask = LUT_ELEMENT_COUNT - 1;
+    constexpr unsigned bits = ELEMENT_ID_BITS;
+
+    const unsigned a = (index >> (3 * bits)) & mask;
+    const unsigned b = (index >> (2 * bits)) & mask;
+    const unsigned c = (index >> bits) & mask;
+    const unsigned d = index & mask;
+
+    unsigned left = a * LUT_ELEMENT_COUNT + c;
+    unsigned right = b * LUT_ELEMENT_COUNT + d;
+
+    const bool was_mirrored = left > right;
+
+    if (was_mirrored) {
+        const unsigned temp = left;
+        left = right;
+        right = temp;
+    }
+
+    const unsigned compact_index =
+        right * (right + 1) / 2 + left;
+
+    const AgeLUTEntry entry = age_lut[compact_index];
+
+    if (!was_mirrored) {
+        return entry;
+    }
+
+    // Restore the output elements' orientation.
+    const FaceETile elements = static_cast<FaceETile>(entry);
+
+    const FaceETile mirrored_elements =
+        static_cast<FaceETile>(
+            ((elements & cell0) >> bits) |
+            ((elements & cell1) << bits) |
+            ((elements & cell2) >> bits) |
+            ((elements & cell3) << bits)
+        );
+
+    const AgeLUTEntry origins = entry >> FACE_ELEMENT_BITS;
+    AgeLUTEntry mirrored_origins = 0;
+
+    for (unsigned position = 0;
+         position < CELLS_PER_FACE; ++position) {
+        // Reflection swaps positions 0↔1 and 2↔3.
+        const unsigned mirrored_position = position ^ 1u;
+
+        unsigned origin =
+            (origins >> (mirrored_position * ORIGIN_BITS))
+            & ORIGIN_MASK;
+
+        // Input-origin positions must also be reflected.
+        // The reset code remains unchanged.
+        if (origin != RESET_ORIGIN_CODE) {
+            origin ^= 1u;
+        }
+
+        mirrored_origins |=
+            AgeLUTEntry{origin} << (position * ORIGIN_BITS);
+    }
+
+    return AgeLUTEntry{mirrored_elements}
+         | (mirrored_origins << FACE_ELEMENT_BITS);
+    #endif
+}
+
+#endif
 
 __host__ __device__
 FaceETile packFace(const CubeTile& tile, unsigned tl, unsigned tr,
@@ -70,3 +235,136 @@ void unpackFace(FaceETile face, CubeTile& tile, unsigned tl, unsigned tr,
     tile.cells[br].elem = static_cast<Element>( face        & 0xF);
 }
 
+#if MEEP_FEATURE_AGE
+
+// Cell lifecycles: once a cell's age reaches `lifetime` (1..MAX_CELL_AGE), it
+// becomes `next` with age 0. Elements not listed never change (lifetime 0).
+// Element IDs follow the Element enum (state.hpp). Keep in sync with
+// `lifecycles` in lut_gen.py; tests/world_age checks the generated
+// .lifecycle.bin against this table.
+struct LifecycleRule {
+    std::uint8_t element, next, lifetime;
+};
+constexpr LifecycleRule LIFECYCLE_RULES[] = {
+    {3 /* LAVA */,      2 /* EARTH */,  4},
+    {5 /* STEAM */,     0 /* AIR */,    8},
+    {6 /* FIRE */,      9 /* HOTAIR */, 3},
+    {8 /* ICE */,       1 /* WATER */,  9},
+    {9 /* HOTAIR */,    0 /* AIR */,    3},
+    {10 /* EXPLOSION */, 6 /* FIRE */,  2},
+};
+
+// Same byte as lut_gen.py's .lifecycle.bin: lifetime << 4 | next.
+static constexpr std::uint8_t lifecycleByte(unsigned element) {
+    for (const LifecycleRule& rule : LIFECYCLE_RULES)
+        if (rule.element == element)
+            return static_cast<std::uint8_t>((rule.lifetime << ELEMENT_ID_BITS) | rule.next);
+    return static_cast<std::uint8_t>(element); // Lifetime 0: stays itself.
+}
+
+static constexpr std::uint64_t packLifecycleWord(unsigned first_element) {
+    std::uint64_t word = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        word |= std::uint64_t{lifecycleByte(first_element + i)} << (8 * i);
+    return word;
+}
+
+// The table folded into two compile-time words: device code extracts a byte
+// with shifts (no memory access, no runtime-indexed array).
+constexpr std::uint64_t LIFECYCLE_LO = packLifecycleWord(0); // Elements 0-7.
+constexpr std::uint64_t LIFECYCLE_HI = packLifecycleWord(8); // Elements 8-15.
+
+MEEP_HOST_DEVICE std::uint8_t lifecycleEntry(unsigned element) {
+    return static_cast<std::uint8_t>(
+        ((element < 8 ? LIFECYCLE_LO : LIFECYCLE_HI) >> (8 * (element & 7u))) & 0xffu);
+}
+MEEP_HOST_DEVICE unsigned lifecycleLifetime(unsigned element) {
+    return lifecycleEntry(element) >> ELEMENT_ID_BITS;
+}
+MEEP_HOST_DEVICE unsigned lifecycleNext(unsigned element) {
+    return lifecycleEntry(element) & (LUT_ELEMENT_COUNT - 1);
+}
+
+// The 16-byte table sits in four 32-bit constants; PRMT (__byte_perm) picks
+// one of 8 bytes per selector nibble, so two PRMTs cover elements 0-7 and
+// 8-15 for four cells, and element bit 3 chooses between them per byte.
+__device__ std::uint32_t lifecycleEntries4(std::uint32_t elements) {
+    constexpr std::uint32_t table0 = static_cast<std::uint32_t>(LIFECYCLE_LO);       // 0-3
+    constexpr std::uint32_t table1 = static_cast<std::uint32_t>(LIFECYCLE_LO >> 32); // 4-7
+    constexpr std::uint32_t table2 = static_cast<std::uint32_t>(LIFECYCLE_HI);       // 8-11
+    constexpr std::uint32_t table3 = static_cast<std::uint32_t>(LIFECYCLE_HI >> 32); // 12-15
+    // Selector nibble i = low 3 bits of byte i's element.
+    const std::uint32_t low3 = elements & 0x07070707u;
+    const std::uint32_t spread = low3 | (low3 >> 4);
+    const std::uint32_t selector = (spread & 0xFFu) | ((spread >> 8) & 0xFF00u);
+    const std::uint32_t from_low = __byte_perm(table0, table1, selector);
+    const std::uint32_t from_high = __byte_perm(table2, table3, selector);
+    const std::uint32_t use_high = ((elements >> 3) & 0x01010101u) * 0xFFu;
+    return (from_low & ~use_high) | (from_high & use_high);
+}
+
+static constexpr bool lifecycleRulesValid() {
+    for (const LifecycleRule& rule : LIFECYCLE_RULES)
+        if (rule.element >= LUT_ELEMENT_COUNT || rule.next >= LUT_ELEMENT_COUNT ||
+            rule.lifetime < 1 || rule.lifetime > MAX_CELL_AGE)
+            return false;
+    return true;
+}
+static_assert(lifecycleRulesValid(), "Lifecycle element or lifetime out of range");
+static_assert(lifecycleByte(3) == ((4u << ELEMENT_ID_BITS) | 2u), "LAVA -> EARTH at 4");
+static_assert(lifecycleByte(0) == 0u, "AIR never changes");
+
+MEEP_HOST_DEVICE
+void unpackAgeFace(
+    AgeLUTEntry entry,
+    const CubeTile& input,
+    CubeTile& output,
+    unsigned tl, unsigned tr,
+    unsigned bl, unsigned br) {
+
+    const unsigned positions[CELLS_PER_FACE] = {
+        tl, tr, bl, br
+    };
+
+    // Snapshot the input ages before writing any outputs. Scalars selected
+    // with ternaries, not an array indexed by the runtime origin: that
+    // indexing put the array in local memory in every updateTile thread.
+    const unsigned age_tl = input.cells[tl].state;
+    const unsigned age_tr = input.cells[tr].state;
+    const unsigned age_bl = input.cells[bl].state;
+    const unsigned age_br = input.cells[br].state;
+
+    constexpr unsigned element_mask = LUT_ELEMENT_COUNT - 1;
+
+    for (unsigned position = 0;
+         position < CELLS_PER_FACE; ++position) {
+
+        // Elements are packed top-left first, in the highest nibble.
+        const unsigned element_shift =
+            (CELLS_PER_FACE - 1 - position) * ELEMENT_ID_BITS;
+
+        const unsigned element =
+            (entry >> element_shift) & element_mask;
+
+        // Origins are packed position 0 first, in the lowest metadata bits.
+        const unsigned origin_shift =
+            FACE_ELEMENT_BITS + position * ORIGIN_BITS;
+
+        const unsigned origin =
+            (entry >> origin_shift) & ORIGIN_MASK;
+
+        Cell& destination = output.cells[positions[position]];
+
+        destination.elem = static_cast<Element>(element);
+
+        // Origin codes 0-3 are positions tl, tr, bl, br; RESET_ORIGIN_CODE is age 0.
+        const unsigned age =
+            origin == 0 ? age_tl :
+            origin == 1 ? age_tr :
+            origin == 2 ? age_bl :
+            origin == 3 ? age_br : 0u;
+        destination.state = static_cast<std::uint8_t>(age);
+    }
+}
+
+#endif

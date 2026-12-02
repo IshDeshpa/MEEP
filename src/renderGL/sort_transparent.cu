@@ -1,3 +1,4 @@
+#include "renderGL/scan.hpp"
 #include "extra/check.hpp"
 #include "extra/device_resources.hpp"
 #include <bit>
@@ -64,6 +65,25 @@ void RendererGL::sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_
     ti_size
   );
 
+  radixSortTransparentNaive(ti_bufs, key_bufs, ti_size);
+
+  transparent_instances_sorted->map();
+  transparent_instances_sorted->grow(ti_size);
+  transparent_instances_sorted->setSize(ti_size);
+
+  CUDA_CHECK(cudaMemcpyAsync(transparent_instances_sorted->data(), 
+                        ti_bufs[0].data(),
+                        ti_size * sizeof(CellInstance),
+                        cudaMemcpyDeviceToDevice, render_stream));
+
+  transparent_instances_sorted->unmap();
+}
+
+void RendererGL::radixSortTransparentNaive(DeviceBuffer<CellInstance> (&ti_bufs)[2],
+                                      DeviceBuffer<uint32_t> (&key_bufs)[2], unsigned ti_size){
+  const unsigned threads_per_block = 256;
+  const unsigned blocks = (ti_size + threads_per_block - 1) / threads_per_block;
+
   // radix sort
   DeviceBuffer<uint8_t> zero_flags(ti_size);
   DeviceBuffer<uint8_t> one_flags(ti_size);
@@ -82,8 +102,8 @@ void RendererGL::sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_
     );
 
     // generate offsets
-    scanByteNaiveLaunch(zero_flags, zero_offsets, ti_size);
-    scanByteNaiveLaunch(one_flags, one_offsets, ti_size);
+    meep::scan::selected(zero_flags, zero_offsets, ti_size, render_stream);
+    meep::scan::selected(one_flags, one_offsets, ti_size, render_stream);
     
     // stable sort using offsets
     stableSortWithOffsets<<<blocks, threads_per_block, 0, this->render_stream>>>(
@@ -101,22 +121,12 @@ void RendererGL::sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_
     KERNEL_CHECK_STREAM(this->render_stream);
   }
 
-  transparent_instances_sorted->map();
-  transparent_instances_sorted->grow(ti_size);
-  transparent_instances_sorted->setSize(ti_size);
-
-  CUDA_CHECK(cudaMemcpyAsync(transparent_instances_sorted->data(), 
-                        ti_bufs[0].data(),
-                        ti_size * sizeof(CellInstance),
-                        cudaMemcpyDeviceToDevice, render_stream));
-
-  transparent_instances_sorted->unmap();
 }
 
 // Make a float increase as bits increase, no matter if it's
 // negative or positive. imperative for sorting by depth
 __global__ void floatToKey(const float *f, uint32_t *out, unsigned sz){
-  std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
   if (ind >= sz) return;
 
   uint32_t bits = std::bit_cast<uint32_t>(f[ind]);
@@ -133,7 +143,7 @@ __global__ void generateDepths(
   float *depths,
   glm::mat4 view
 ){
-  std::size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= transparent_instances_ct) return;
 
   glm::vec3 pos(transparent_instances[i].coord);
@@ -150,7 +160,7 @@ __global__ void fillFlagsForBit(
   uint8_t *one_flags,
   uint8_t bit
 ){
-  std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
   if(ind >= sz) return;
 
   uint32_t k = keys[ind] & (1u << bit);
@@ -169,7 +179,7 @@ __global__ void stableSortWithOffsets(
   CellInstance *ti_buf_out,
   const unsigned sz
 ){
-  std::size_t ind = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
   if(ind >= sz) return;
 
   unsigned one_ct = one_offsets[sz-1] + one_flags[sz-1];

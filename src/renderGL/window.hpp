@@ -4,6 +4,7 @@
 #include <EGL/egl.h>
 #include <GL/glx.h>
 #include <vector>
+#include <array>
 #include "mouse/mouse.hpp"
 #include <X11/Xutil.h>
 #include <X11/XKBlib.h>
@@ -21,6 +22,8 @@
 #include <utility>
 
 
+class RendererGL;
+
 class GameWindow {
 public:
   static GameWindow &instance();
@@ -32,10 +35,14 @@ public:
   void initGL();
   void shutdownGL();
   void bindFramebuffer();
-  void present();
+  void present(RendererGL &renderer);
   // Call only while context initialization and shutdown are not running.
   bool isGLContextCurrent() const;
   bool usesCudaGLInterop() const { return cuda_gl_interop; }
+  bool usesEglPresentation() const { return gl_context != EGL_NO_CONTEXT; }
+  GLuint sceneColorTexture() const { return color_buffer; }
+  std::array<GLuint, 3> colorBits() const { return {red.bits, green.bits, blue.bits}; }
+  std::array<GLuint, 3> colorShifts() const { return {red.shift, green.shift, blue.shift}; }
 
   std::bitset<256> pressedKeys();
   static bool isPressed(char c, const std::bitset<256>& state, bool shift = false);
@@ -66,6 +73,7 @@ private:
   bool grabInput();
   void releaseInput();
   void addSlider(std::function<void()> slider);
+  void drawSliders();
   template<typename T> static constexpr ImGuiDataType sliderType() {
     if constexpr (std::same_as<T, float>) return ImGuiDataType_Float;
     else if constexpr (std::same_as<T, double>) return ImGuiDataType_Double;
@@ -83,9 +91,17 @@ private:
   Window window = 0;
   GC gc = nullptr;
   XImage *image = nullptr;
+
+  struct ColorChannel {
+    unsigned bits = 0;
+    unsigned shift = 0;
+  };
+  ColorChannel red, green, blue;
+
   EGLDisplay egl_display = EGL_NO_DISPLAY;
   EGLContext gl_context = EGL_NO_CONTEXT;
   EGLSurface egl_surface = EGL_NO_SURFACE;
+
   bool cuda_gl_interop = false;
   GLXContext glx_context = nullptr;
   GLXPbuffer glx_pbuffer = 0;
@@ -94,6 +110,7 @@ private:
   GLuint color_buffer = 0;
   GLuint depth_buffer = 0;
   std::vector<unsigned char> pixels;
+  std::vector<GLuint> packed_pixels;
   std::thread::id gl_thread;
   Atom wm_delete = None;
   MouseInput mouse;

@@ -165,6 +165,11 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
 } // namespace
 
 int main(int argc, char* argv[]) {
+#if MEEP_FEATURE_AGE
+    // Fixtures use 16-bit (no-age) LUTs; world_age covers AGE builds.
+    std::cout << "SKIP: AGE build (see world_age)\n";
+    return 0;
+#endif
     try {
         require(argc <= 2, "Usage: world_blank [LUT path]");
         const std::filesystem::path file_path = argc == 2

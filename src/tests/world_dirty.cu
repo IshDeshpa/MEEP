@@ -273,6 +273,11 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
 #endif
 
 int main() {
+#if MEEP_FEATURE_AGE
+    // Fixtures use 16-bit (no-age) LUTs; world_age covers AGE builds.
+    std::cout << "SKIP: AGE build (see world_age)\n";
+    return 0;
+#endif
 #if !defined(MEEP_FEATURE_DIRTY) && defined(MEEP_WORLD_DOUBLE_BUFFER)
     std::cout << "SKIP: built without MEEP_FEATURE_DIRTY, TILEMAJOR, or 1WORLDBUF\n";
     return 0;

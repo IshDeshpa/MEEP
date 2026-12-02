@@ -2,9 +2,10 @@ CXX      := g++
 GLM_DIR  := glm
 OBJ_DIR  := build
 PYTHON   ?= python3
+
 # Shared by normal/debug builds; this is generated data, not an object file.
 ALPHA_LUT := build/lut_alpha.bin
-LUT := build/lut.bin
+
 # subfolders whose sources are compiled in; includes are relative to src/
 # (e.g. #include "render/camera.h")
 RENDERER ?= GL
@@ -18,6 +19,7 @@ endif
 ifneq ($(filter $(FORCE_GLX),0 1),$(FORCE_GLX))
 $(error FORCE_GLX must be 0 or 1)
 endif
+
 ifeq ($(RENDERER),CUDA)
 RENDER_MODULE := render
 else ifeq ($(RENDERER),GL)
@@ -37,13 +39,32 @@ DEBUG_FLAGS_2 := $(DEBUG_FLAGS_1) MEEP_DEBUG_RENDER_TRACE
 
 DEBUG    ?= 0
 
-FEATURES ?= LIGHTING,TRANSPARENCY,FACEMASK
+# One comma-separated list controls rendering, scan, and simulation features.
+# Simulation features: AGE, PROBABILITY, SYMMETRY.
+FEATURES ?= LIGHTING,TRANSPARENCY,FACEMASK,DYNAMIC_SCAN
 empty :=
 space := $(empty) $(empty)
 comma := ,
 hash := \#
-FEATURE_FLAGS := $(addprefix -DMEEP_FEATURE_,$(subst $(comma),$(space),$(FEATURES)))
-SHADER_DEFINES := $(foreach feature,$(subst $(comma),$(space),$(FEATURES)),$(hash)define MEEP_FEATURE_$(feature) 1\n)
+
+FEATURE_LIST := $(sort $(subst $(comma),$(space),$(FEATURES)))
+FEATURE_FLAGS := $(addsuffix =1,$(addprefix -DMEEP_FEATURE_,$(FEATURE_LIST)))
+
+# Simulation features select the generator arguments and LUT filename.
+LUT_AGE := $(if $(filter AGE,$(FEATURE_LIST)),1,0)
+LUT_PROB := $(if $(filter PROBABILITY,$(FEATURE_LIST)),1,0)
+LUT_SYM := $(if $(filter SYMMETRY,$(FEATURE_LIST)),1,0)
+
+LUT_FLAGS := $(if $(filter 1,$(LUT_AGE)),--age) \
+             $(if $(filter 1,$(LUT_PROB)),--prob) \
+             $(if $(filter 1,$(LUT_SYM)),--sym)
+
+LUT_OUTPUT := build/lut_a$(LUT_AGE)_p$(LUT_PROB)_s$(LUT_SYM).bin
+LUT ?= $(LUT_OUTPUT)
+
+# Simulation features don't need shader definitions.
+SHADER_FEATURES := $(filter-out AGE PROBABILITY SYMMETRY,$(FEATURE_LIST))
+SHADER_DEFINES := $(foreach feature,$(SHADER_FEATURES),$(hash)define MEEP_FEATURE_$(feature) 1\n)
 
 MOUSE_MODE ?= 0
 ifneq ($(words $(MOUSE_MODE)),1)
@@ -93,6 +114,21 @@ TARGET   := main
 ARGS     ?=
 SANITIZER ?=
 RUNNER    ?=
+PERF      ?= perf
+SAMPLE    ?= MED
+SAMPLE_RATE_LOW := 49
+SAMPLE_RATE_MED := 99
+SAMPLE_RATE_HI := 497
+ifeq ($(filter $(SAMPLE),LOW MED HI),)
+$(error SAMPLE must be LOW, MED, or HI)
+endif
+ifneq ($(words $(SAMPLE)),1)
+$(error SAMPLE must be LOW, MED, or HI)
+endif
+PERF_DATA_FILE ?= perf.data
+PERF_FLAGS ?= record -e cpu-clock -F $(SAMPLE_RATE_$(SAMPLE)) --call-graph dwarf -o "$(PERF_DATA_FILE)" --
+PERF_REPORT_FLAGS ?= report --stdio -i "$(PERF_DATA_FILE)"
+PERF_REPORT_FILE ?= perf-report.txt
 VALGRIND  ?= valgrind
 VALGRIND_FLAGS ?= --tool=memcheck --leak-check=full --track-origins=yes
 GDB       ?= gdb
@@ -100,8 +136,10 @@ GDB_FLAGS ?= --args
 COMPUTE_SANITIZER ?= compute-sanitizer
 COMPUTE_SANITIZER_FLAGS ?= --tool memcheck
 NCU ?= $(or $(shell command -v ncu 2>/dev/null),$(lastword $(sort $(wildcard $(CUDA_HOME)/bin/ncu $(CUDA_HOME)/nsight-compute-*/ncu /opt/nvidia/nsight-compute/*/ncu))),ncu)
-LAUNCH_COUNT ?= 50
-NCU_FLAGS ?= --export=all-kernels --launch-count=$(LAUNCH_COUNT) --kill=yes --set=basic --section=PmSampling
+LAUNCH_COUNT ?= 0
+LAUNCH_SKIP ?= 10
+KERNEL_NAME ?= regex:.*
+NCU_FLAGS ?= --export=report --kernel-name='$(KERNEL_NAME)' --launch-skip=$(LAUNCH_SKIP) $(if $(filter-out 0,$(LAUNCH_COUNT)),--launch-count=$(LAUNCH_COUNT)) --set=basic --section=PmSampling
 NSYS ?= nsys
 NSYS_FLAGS ?= profile --trace=cuda
 
@@ -159,6 +197,10 @@ CXXFLAGS += -I$(CUDA_INC)
 endif
 # Device linking supports out-of-line helpers; LTO enables cross-file inlining.
 NVCCFLAGS := --std=c++20 --expt-relaxed-constexpr -O3 -rdc=true -dlto -arch=$(CUDA_ARCH) -Xcompiler -Wall,-Wextra $(DEFINES) -I$(GLM_DIR) -I.$(if $(CUDA_INC), -I$(CUDA_INC))
+ifeq ($(RUNNER),profile)
+CXXFLAGS += -g
+NVCCFLAGS += -g
+endif
 ifeq ($(RENDERER),GL)
 NVCCFLAGS += $(GL_CFLAGS) $(IMGUI_CFLAGS)
 endif
@@ -185,6 +227,8 @@ else ifeq ($(RUNNER),ncu)
 RUN_COMMAND := $(NCU) $(NCU_FLAGS)
 else ifeq ($(RUNNER),nsys)
 RUN_COMMAND := $(NSYS) $(NSYS_FLAGS)
+else ifeq ($(RUNNER),profile)
+RUN_COMMAND := $(PERF) $(PERF_FLAGS)
 else ifeq ($(RUNNER),gdb)
 RUN_COMMAND := $(GDB) $(GDB_FLAGS)
 else ifeq ($(RUNNER),address)
@@ -198,7 +242,7 @@ $(error RUNNER=thread requires SANITIZER=thread)
 endif
 RUN_COMMAND :=
 else
-$(error RUNNER must be empty, 'valgrind', 'compute-sanitizer', 'ncu', 'nsys', 'gdb', 'address', or 'thread')
+$(error RUNNER must be empty, 'valgrind', 'compute-sanitizer', 'ncu', 'nsys', 'profile', 'gdb', 'address', or 'thread')
 endif
 
 ifeq ($(BACKEND),zluda)
@@ -264,11 +308,25 @@ $(OBJ_DIR)/debug.flags: force-main-mode
 
 $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS): $(OBJ_DIR)/debug.flags
 
-lut: $(LUT)
+lut: state/lut_gen.py
+	@mkdir -p $(dir $(LUT_OUTPUT))
+	$(PYTHON) $< "$(LUT_OUTPUT)" $(LUT_FLAGS)
 
 alpha-lut: $(ALPHA_LUT)
 
 new-lut: $(LUT)
+
+# Standalone simulation benchmark.
+LUT_BENCH := $(OBJ_DIR)/bench/lut_bench
+
+$(LUT_BENCH): tests/lut_bench.cu state/state.cu state/lut.cu extra/check.cu \
+             state/state.hpp state/lut.hpp config.hpp extra/check.hpp extra/cuda_compat.hpp \
+             $(OBJ_DIR)/debug.flags
+	@mkdir -p $(dir $@)
+	$(NVCC) $(NVCCFLAGS) -lineinfo -o $@ \
+		tests/lut_bench.cu state/state.cu state/lut.cu extra/check.cu
+
+lut-bench: $(LUT_BENCH)
 
 # World generation is a standalone Python tool and does not require CUDA.
 gen_world:
@@ -288,7 +346,7 @@ $(ALPHA_LUT): state/lut_gen_alpha.py
 
 $(LUT): state/lut_gen.py
 	@mkdir -p $(dir $@)
-	$(PYTHON) $< $@
+	$(PYTHON) $< "$@" $(LUT_FLAGS)
 
 # -MMD and -MP track header deps
 $(OBJ_DIR)/%.o: %.cpp
@@ -307,15 +365,19 @@ $(TEST_CPP_TARGETS): $(OBJ_DIR)/$(TEST_DIR)/%: $(OBJ_DIR)/$(TEST_DIR)/%.o $(LIB_
 $(TEST_CU_TARGETS): $(OBJ_DIR)/$(TEST_DIR)/%: $(OBJ_DIR)/$(TEST_DIR)/%.cu.o $(LIB_OBJS)
 	$(TEST_LINK) -o $@ $^ $(LDLIBS)
 
-$(OBJ_DIR)/$(TEST_DIR)/world_blank: | $(LUT)
-
 $(TEST_NAMES): %: $(OBJ_DIR)/$(TEST_DIR)/%
 
-$(TEST_NAMES:%=run-%): run-%: % | $(LUT)
+$(TEST_NAMES:%=run-%): run-%: %
 	$(RUN_ENV) $(RUN_COMMAND) ./$(OBJ_DIR)/$(TEST_DIR)/$* $(if $(filter world_blank,$*),$(if $(strip $(ARGS)),$(ARGS),"$(abspath $(LUT))"),$(ARGS))
+ifeq ($(RUNNER),profile)
+	$(PERF) $(PERF_REPORT_FLAGS) > "$(PERF_REPORT_FILE)"
+endif
 
 run: $(TARGET) | $(LUT)
 	$(RUN_ENV) $(RUN_COMMAND) ./$(TARGET) --lut "$(abspath $(LUT))" $(ARGS)
+ifeq ($(RUNNER),profile)
+	$(PERF) $(PERF_REPORT_FLAGS) > "$(PERF_REPORT_FILE)"
+endif
 
 # rename parameters/locals to match .clang-tidy
 # one clang-tidy job per source file, so `make -jN format` runs N of them at once
@@ -335,10 +397,11 @@ $(FORMAT_CU_TARGETS): format/%.cu: %.cu
 help:
 	@echo "Targets:"
 	@echo "  all                 build $(TARGET) (default)"
-	@echo "  run                 build and run $(TARGET) with the default LUT (ARGS can override --lut)"
-	@echo "  lut                 generate/update the default LUT"
+	@echo "  run                 build and run $(TARGET) with the selected LUT"
+	@echo "  lut                 generate LUT selected by FEATURES"
 	@echo "  alpha-lut           generate/update $(ALPHA_LUT) from the alpha rules (no CUDA needed)"
-	@echo "  new-lut             generate/update $(LUT) from the new rules (no CUDA needed)"
+	@echo "  new-lut             generate/update $(LUT) from the current feature settings"
+	@echo "  lut-bench           build the standalone simulation benchmark"
 	@echo "  gen_world           generate a world with ARGS='ELEMENT [OUTPUT]' or '--json INPUT [OUTPUT]'"
 	@echo "  test-mouse          run host mouse input/default checks (no CUDA or display needed)"
 	@echo "  <test-name>         build tests/<test-name>.cpp into $(OBJ_DIR)/$(TEST_DIR)/<test-name>"
@@ -347,6 +410,12 @@ help:
 	@echo "  RUNNER=compute-sanitizer  run any run* target under NVIDIA Compute Sanitizer (memcheck by default)"
 	@echo "  RUNNER=ncu          profile CUDA kernels with Nsight Compute"
 	@echo "  RUNNER=nsys         profile a CUDA timeline with Nsight Systems"
+	@echo "  RUNNER=profile      record CPU samples and write a perf report"
+	@echo "  PERF_FLAGS=...      override perf record command and options"
+	@echo "  PERF_REPORT_FLAGS=... override perf report command and options"
+	@echo "  PERF_DATA_FILE=$(PERF_DATA_FILE)  recorded perf data path"
+	@echo "  PERF_REPORT_FILE=$(PERF_REPORT_FILE)  output text report path"
+	@echo "  SAMPLE=$(SAMPLE)          LOW: 49 Hz, MED: 99 Hz, HI: 497 Hz (default MED)"
 	@echo "  RUNNER=gdb          launch any run* target in GDB"
 	@echo "  DEBUG=<level>       select flags from the table below; nonzero levels use -O0 -g and CUDA -G"
 	@echo "  SANITIZER=address   build with AddressSanitizer (separate build/address/)"
@@ -354,7 +423,7 @@ help:
 	@echo "  RUNNER=address|thread   run directly with the matching sanitizer build"
 	@echo "  VALGRIND_FLAGS=...      override Valgrind options"
 	@echo "  COMPUTE_SANITIZER_FLAGS=...  override Compute Sanitizer options (default: --tool memcheck)"
-	@echo "  NCU_FLAGS=...           Nsight Compute options (default: --export=all-kernels --launch-count=$(LAUNCH_COUNT) --kill=yes --set=basic --section=PmSampling)"
+	@echo "  NCU_FLAGS=...           Override Nsight Compute options (includes kernel name and launch filters by default)"
 	@echo "  NSYS_FLAGS=...          Nsight Systems command and options (default: profile --trace=cuda)"
 	@echo "  GDB_FLAGS=...           override GDB options"
 	@echo "  format              run clang-tidy --fix on all C++, CUDA, and header files"
@@ -366,9 +435,13 @@ help:
 	@echo
 	@echo "Variables (override as make VAR=value):"
 	@echo '  ARGS="..."          arguments passed to run and run-<test-name>'
-	@echo "  RUNNER=$(RUNNER)  valgrind | compute-sanitizer | ncu | nsys | gdb | address | thread"
+	@echo "  RUNNER=$(RUNNER)  valgrind | compute-sanitizer | ncu | nsys | profile | gdb | address | thread"
 	@echo "  DEBUG=$(DEBUG)            available levels: $(DEBUG_LEVELS)"
-	@echo "  FEATURES=$(FEATURES)    comma-separated feature names (e.g. FOO,BAR)"
+	@echo "  FEATURES=$(FEATURES)    comma-separated rendering, scan, and simulation features"
+	@echo "                         scan: DYNAMIC_SCAN, NAIVE_CPU_SCAN, NAIVE_SCAN, LARGE_NAIVE_SCAN, LARGE_SWEEP_SCAN, LARGE_SWEEP_PADDED_SCAN"
+	@echo "                         simulation: AGE,PROBABILITY,SYMMETRY"
+	@echo "                         FEATURES= disables all optional features"
+	@echo "  LUT=$(LUT)             selected LUT path (defaults to the feature-specific file)"
 	@echo "  MOUSE_MODE=$(MOUSE_MODE)        0: X11, 1: WSL, 2: Xpra"
 	@echo "  RENDERER=$(RENDERER)       CUDA | GL (selects render/ or renderGL/)"
 	@echo "  FORCE_GLX=$(FORCE_GLX)       1: use GLX without trying EGL"
@@ -377,7 +450,9 @@ help:
 	@echo "  SANITIZER=$(SANITIZER)  address | thread"
 	@echo "  VALGRIND_FLAGS=$(VALGRIND_FLAGS)"
 	@echo "  GDB_FLAGS=$(GDB_FLAGS)"
-	@echo "  LAUNCH_COUNT=$(LAUNCH_COUNT)  number of kernel launches to profile with NCU"
+	@echo "  LAUNCH_COUNT=$(LAUNCH_COUNT)  matching kernel launches to profile with NCU (0: until program exits)"
+	@echo "  LAUNCH_SKIP=$(LAUNCH_SKIP)    matching kernel launches to skip with NCU"
+	@echo "  KERNEL_NAME=$(KERNEL_NAME)  NCU kernel name or regex (default matches all kernels)"
 	@echo "  NCU=$(NCU) NCU_FLAGS=$(NCU_FLAGS)"
 	@echo "  NSYS=$(NSYS) NSYS_FLAGS=$(NSYS_FLAGS)"
 	@echo "  BACKEND=$(BACKEND)        cuda | zluda (zluda runs binaries with LD_LIBRARY_PATH=$(ZLUDA_DIR))"
@@ -401,4 +476,4 @@ clean:
 # Preserve compiled intermediates, but let missing runtime data be regenerated.
 .SECONDARY: $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS) $(TEST_CPP_TARGETS) $(TEST_CU_TARGETS)
 
-.PHONY: all run lut alpha-lut new-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean
+.PHONY: all run lut alpha-lut new-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean lut-bench

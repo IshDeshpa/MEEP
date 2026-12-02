@@ -227,3 +227,82 @@ Built after the tile-major work, as a separate commit.
 The gather tick must rewrite every tile into the other phase's buffer, while in-place updates store only changed tiles. On this mostly static benchmark, that write saving outweighs tile-major's coalescing. Expect the order to flip when most tiles change every tick: 1WORLDBUF then writes everything with byte stores, and TILEMAJOR's 64-bit coalesced access wins. **A high-churn benchmark world is needed before choosing between them.**
 
 With DIRTY, the two in-place models are tied (0.65 vs 0.63 ms at 500³): `updateTile` is 0.29–0.39 ms with about 2 MB of traffic either way. `gatherActiveTiles` (0.83 ms every other tick) dominates both.
+
+### AGE interaction (merge of the age branch, 2026-12-02)
+- `MEEP_FEATURE_AGE` makes `stateTransition` call `unpackAgeFace`, which moves state bits (ages) with their cells or resets them. A tile can therefore change only its state bits, for example when two same-element cells with different ages swap. `CubeTile::operator==` ignores state bits.
+- **TILEMAJOR+DIRTY now sets the dirty bit from a full-byte compare.** Skipping a tile requires its copy in `tiles[p]` to be current, so state-only changes must wake the overlapping tiles.
+- The default and 1WORLDBUF builds keep material-only activity. That is safe there: unchanged bytes are never stale in a single buffer, and double buffering copies sleeping tiles forward.
+- Checked: 300 AGE ticks on `elem_spheres` and `world_water_sphere_r5_20x20x20` give byte-identical worlds across all six default/1WORLDBUF/TILEMAJOR × DIRTY builds. Current rules never increment ages, so every age is still 0 and the staleness case cannot occur yet.
+- `world_blank` and `world_dirty` read 16-bit LUTs and fail in AGE builds, on the age branch as well. They need AGE-aware fixtures.
+
+## Cell aging and lifecycles (`MEEP_FEATURE_AGE`, 2026-12-02)
+
+The design is in `docs/architecture.md`, under "Aging". It all compiles only with `AGE`. The `updateTile`/`gatherActiveTiles` SASS of the non-AGE default, 1WORLDBUF and TILEMAJOR builds was byte-identical before and after the change; that was checked with and without DIRTY.
+
+**Local memory in the existing AGE path, fixed.** `unpackAgeFace` read `originals[origin].state`, a runtime index into a local array, which put 20 `STL`/`LDL` ops in every AGE `updateTile`. It now selects the origin's age with a ternary chain, and the AGE builds have 0 local-memory ops.
+
+### Timing with AGE (RTX 2070, uninstrumented, 1000 ticks, age LUT `lut_a1_p0_s0.bin`; mean GPU ms/tick)
+`results/timing_age.csv`. The non-AGE columns come from `results/timing_buffer_models.csv`.
+
+| size | build | no AGE | AGE |
+|---|---|---|---|
+| 300³ | default full | 0.195 | 0.306 |
+| 300³ | 1WORLDBUF full | 0.111 | 0.253 |
+| 300³ | TILEMAJOR full | 0.142 | 0.272 |
+| 300³ | default+DIRTY | 0.273 | 0.279 |
+| 300³ | 1WORLDBUF+DIRTY | 0.096 | 0.120 |
+| 300³ | TILEMAJOR+DIRTY | 0.096 | 0.123 |
+| 500³ | default full | 0.879 | 1.223 |
+| 500³ | 1WORLDBUF full | 0.530 | 1.223 |
+| 500³ | TILEMAJOR full | 0.675 | 1.342 |
+| 500³ | default+DIRTY | 1.252 | 1.287 |
+| 500³ | 1WORLDBUF+DIRTY | 0.649 | 0.677 |
+| 500³ | TILEMAJOR+DIRTY | 0.629 | 0.719 |
+
+- **DIRTY:** the world settles fully. At the end the active fraction is 0.0000, against 0.0007 without AGE, because lifecycle materials burn out. 1WORLDBUF+DIRTY at 500³ costs 1.46 ms/tick during the first 120 ticks, while everything ages, and 0.57 ms/tick afterwards.
+- **Full mode** is compute-bound: same DRAM bytes, SM 88%. 1WORLDBUF at 500³, one tick, NCU:
+
+  | build | instructions | time |
+  |---|---|---|
+  | no AGE | 80 M | 0.62 ms |
+  | AGE LUT path only (`ageTile` disabled) | 136 M | 0.91 ms |
+  | AGE + `ageTile` | 209 M | 1.44 ms |
+
+  `ageTile` costs about 18 instructions per cell, mostly 4-bit bitfield extract and insert.
+- **Possible follow-up:** do the aging in SWAR on the tile's 64 bits: a saturating +1 on all eight age nibbles at once, and a lifecycle lookup on packed nibbles.
+
+### Aging cost reduction (2026-12-02)
+The cost per cell was mostly packing overhead around the logical work: about 19 instructions per cell, against about 5 of actual increment, compare and write. The rest was extracting and reinserting 4-bit fields, a variable 64-bit shift for each lifecycle lookup, and selects in place of branches. Two fixes, measured with NCU on 1WORLDBUF full, AGE, 500³. Floor without `ageTile`: 136 M instructions, 0.91 ms.
+
+| variant | aging tick | non-aging tick | 8-tick average | aging overhead |
+|---|---|---|---|---|
+| per-cell, every tick (before) | 209 M, 1.45 ms | 209 M, 1.43 ms | 209 M, 1.43 ms | +73 M |
+| #1 `if (age_step)` skip only | 214 M, 1.50 ms | 140 M, 0.94 ms | 150 M, 1.01 ms | +14 M |
+| #2 4 cells per word only | 172 M, 1.17 ms | 171 M, 1.15 ms | 172 M, 1.15 ms | +36 M |
+| **both (kept)** | 180 M, 1.21 ms | 140 M, 0.94 ms | **145 M, 0.97 ms** | **+9 M** |
+
+**#1, skip.** `age_step` is the same for the whole launch, so `if (age_step) tile = ageTile(tile, true)` costs about nothing on the other 7 ticks.
+- Lifecycles now expire only on aging ticks. That is exact except for a world file loaded with a cell already past its lifetime, which now transforms at the next aging tick instead.
+
+**#2, four cells per word.** The device `ageTile` and `tileSettled` handle four cells per 32-bit word: a saturating `+0x01010101`, then `lifecycleEntries4`, two `PRMT` table lookups in `lut.cu`, then compares on packed nibbles.
+- 1WORLDBUF loads a tile as 8 bytes and has to pack and unpack them, so it gains less than TILEMAJOR.
+- The host keeps the per-cell version. `world_age` checks the device against the host for all 2304 test tiles (every cell byte in every position, plus uniform tiles), with and without aging. It also checks the `age << 4 | element` cell layout the packed code assumes.
+
+Timing after both changes (`results/timing_age.csv`; previous run in `timing_age_before_swar.csv`; GPU ms per tick):
+
+| size | build | no AGE | AGE before | AGE now |
+|---|---|---|---|---|
+| 300³ | default full | 0.195 | 0.306 | 0.224 |
+| 300³ | 1WORLDBUF full | 0.111 | 0.253 | 0.169 |
+| 300³ | TILEMAJOR full | 0.142 | 0.272 | 0.180 |
+| 300³ | default+DIRTY | 0.273 | 0.279 | 0.272 |
+| 300³ | 1WORLDBUF+DIRTY | 0.096 | 0.120 | 0.110 |
+| 300³ | TILEMAJOR+DIRTY | 0.096 | 0.123 | 0.113 |
+| 500³ | default full | 0.879 | 1.223 | 0.918 |
+| 500³ | 1WORLDBUF full | 0.530 | 1.223 | 0.845 |
+| 500³ | TILEMAJOR full | 0.675 | 1.342 | 0.911 |
+| 500³ | default+DIRTY | 1.252 | 1.287 | 1.227 |
+| 500³ | 1WORLDBUF+DIRTY | 0.649 | 0.677 | 0.626 |
+| 500³ | TILEMAJOR+DIRTY | 0.629 | 0.719 | 0.659 |
+
+The remaining full-mode overhead is mostly the AGE LUT path (`unpackAgeFace` origin decoding plus 4-byte entries). The `updateTile`/`gatherActiveTiles` SASS of builds without AGE is still byte-identical to before.
