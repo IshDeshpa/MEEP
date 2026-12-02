@@ -101,7 +101,7 @@ WorldState::WorldState(std::tuple<size_t, size_t, size_t> dims)
         throw std::overflow_error("Padded world exceeds 2^32 cells");
     }
 #ifdef MEEP_FEATURE_TILEMAJOR
-    // Each phase buffer holds only that phase's tiles; 2*bytes stays an upper bound.
+    // Each phase buffer holds only its tiles; 2*bytes is an upper bound.
     size_t tile_bytes[2];
     for (size_t p = 0; p < 2; ++p)
         tile_bytes[p] = ((n_pad - p) / 2) * ((m_pad - p) / 2) * ((k_pad - p) / 2) * sizeof(CubeTile);
@@ -120,7 +120,7 @@ WorldState::WorldState(std::tuple<size_t, size_t, size_t> dims)
     const size_t phase1_tiles = ((n_pad - 1) / 2) * ((m_pad - 1) / 2) * ((k_pad - 1) / 2);
     const size_t phase0_bytes = ((phase0_tiles + 31) / 32) * sizeof(uint32_t);
     const size_t phase1_bytes = ((phase1_tiles + 31) / 32) * sizeof(uint32_t);
-    // World buffer(s), one shared active map (largest grid), and two change maps.
+    // World buffer(s), one active map, two change maps.
     if (bytes > max / world_buffers ||
         phase0_bytes > (max - world_buffers * bytes) / 2 ||
         phase1_bytes > max - world_buffers * bytes - 2 * phase0_bytes) {
@@ -172,7 +172,7 @@ WorldState::WorldState(std::tuple<size_t, size_t, size_t> dims)
         CUDA_CHECK(cudaMalloc(&d_phase0_dirty_next, phase0_bytes));
         CUDA_CHECK(cudaMalloc(&d_phase1_dirty_next, phase1_bytes));
         CUDA_CHECK(cudaMemset(d_active, 0, phase0_bytes));
-        // Both partitions must run on their first visit, even if the other is static.
+        // Both partitions run on their first visit.
         CUDA_CHECK(cudaMemset(d_phase0_dirty_next, 0xff, phase0_bytes));
         CUDA_CHECK(cudaMemset(d_phase1_dirty_next, 0xff, phase1_bytes));
 #endif
@@ -185,7 +185,7 @@ WorldState::WorldState(std::tuple<size_t, size_t, size_t> dims)
 #ifdef MEEP_FEATURE_TILEMAJOR
     device_view.tiles[0] = d_tiles[0];
     device_view.tiles[1] = d_tiles[1];
-    // Tick 0 is phase 0 and gathers from phase 1, as if a phase-1 pair just ran.
+    // Tick 0 gathers from phase 1, as if phase 1 just ran.
     device_view.live_phase = pending_phase;
 #elif defined(MEEP_FEATURE_1WORLDBUF)
     device_view.cells = d_world;
@@ -356,8 +356,7 @@ void WorldState::downloadWorld(std::vector<Cell>& out) const {
                 if (!v.tileMajorIndex(p, x, y, z, idx)) {
                     p ^= 1;
                     if (!v.tileMajorIndex(p, x, y, z, idx)) {
-                        // Shell edge/corner in no tile of either phase: never
-                        // simulated, so the uploaded host value is current.
+                        // Uncovered shell edge/corner: never simulated.
                         out[paddedIndex(x, y, z)] = world[paddedIndex(x, y, z)];
                         continue;
                     }
@@ -391,11 +390,11 @@ void WorldState::updateActiveTiles(std::size_t tick) {
 // CubeTile Helper
 __host__ __device__
 bool CubeTile::operator==(const CubeTile& other) const noexcept {
-    // memcpy avoids aliasing casts and is optimized into register operations.
+    // memcpy avoids aliasing casts; compiles to register ops.
     uint64_t tile_bits, other_bits;
     memcpy(&tile_bits, this, sizeof(tile_bits));
     memcpy(&other_bits, &other, sizeof(other_bits));
-    // Derive the material mask from Cell's bitfield layout, not a byte-order guess.
+    // Material mask from Cell's bitfield layout.
     const Cell element_bits{static_cast<Element>(0xf), 0};
     uint8_t element_mask;
     memcpy(&element_mask, &element_bits, sizeof(element_mask));
@@ -408,20 +407,15 @@ bool CubeTile::operator!=(const CubeTile& other) const noexcept {
     return !(*this == other);
 }
 
-__host__ __device__
+__device__
 bool DeviceWorldView::checkTileDirty(uint32_t tile_id) const noexcept {
     return (active[tile_id >> 5] & (1u << (tile_id & 31))) != 0;
 }
 #endif
 
 #if MEEP_FEATURE_AGE
-// Before each face transition: age every cell by one (saturating) when
-// age_step, then apply lifecycles. A cell whose element has lifetime L > 0 and
-// age >= L becomes the element's next element at age 0.
-#ifdef __CUDA_ARCH__
-// SWAR over four cells per 32-bit word. A cell byte is age << 4 | element
-// (bitfield order; tests/world_age checks it). Ages stay <= 16 per byte and
-// lifetimes <= 15, so no add or subtract carries across bytes.
+// SWAR, four cells per word (byte = age << 4 | element). Ages <= 16 and
+// lifetimes <= 15, so nothing carries across bytes.
 __device__ __forceinline__ static uint32_t ageWord(uint32_t word, bool age_step) {
     const uint32_t elements = word & 0x0F0F0F0Fu;
     uint32_t ages = (word >> 4) & 0x0F0F0F0Fu;
@@ -431,7 +425,7 @@ __device__ __forceinline__ static uint32_t ageWord(uint32_t word, bool age_step)
     }
     const uint32_t entries = lifecycleEntries4(elements);
     const uint32_t lifetimes = (entries >> 4) & 0x0F0F0F0Fu;
-    // Byte bit 7: age >= lifetime, and lifetime != 0.
+    // Bit 7 per byte: age >= lifetime != 0.
     const uint32_t expired = ((ages | 0x80808080u) - lifetimes) &
                              (lifetimes + 0x7F7F7F7Fu) & 0x80808080u;
     const uint32_t expired_bytes = (expired >> 7) * 0xFFu;
@@ -444,11 +438,9 @@ __device__ __forceinline__ static bool wordSettled(uint32_t word) {
     return (word & 0xF0F0F0F0u) == 0xF0F0F0F0u &&
            (lifecycleEntries4(word & 0x0F0F0F0Fu) & 0xF0F0F0F0u) == 0;
 }
-#endif
 
-__host__ __device__
+__device__
 CubeTile ageTile(CubeTile tile, bool age_step) noexcept {
-#ifdef __CUDA_ARCH__
     uint32_t low, high;
     memcpy(&low, &tile.cells[0], sizeof(low));
     memcpy(&high, &tile.cells[4], sizeof(high));
@@ -457,42 +449,14 @@ CubeTile ageTile(CubeTile tile, bool age_step) noexcept {
     memcpy(&tile.cells[0], &low, sizeof(low));
     memcpy(&tile.cells[4], &high, sizeof(high));
     return tile;
-#else
-    // Host (and reference) path: one cell at a time.
-    for (unsigned c = 0; c < 8; ++c) {
-        Cell& cell = tile.cells[c];
-        unsigned age = cell.state;
-        if (age_step && age < MAX_CELL_AGE) ++age;
-        const unsigned element = static_cast<unsigned>(cell.elem);
-        const unsigned lifetime = lifecycleLifetime(element);
-        if (lifetime != 0 && age >= lifetime) {
-            cell.elem = static_cast<Element>(lifecycleNext(element));
-            age = 0;
-        }
-        cell.state = static_cast<std::uint8_t>(age);
-    }
-    return tile;
-#endif
 }
 
-// Settled: no cell can still age or transform, i.e. every cell is at
-// MAX_CELL_AGE and its element has no lifecycle. Unsettled tiles stay dirty.
-__host__ __device__
+__device__
 bool tileSettled(const CubeTile& tile) noexcept {
-#ifdef __CUDA_ARCH__
     uint32_t low, high;
     memcpy(&low, &tile.cells[0], sizeof(low));
     memcpy(&high, &tile.cells[4], sizeof(high));
     return wordSettled(low) && wordSettled(high);
-#else
-    for (unsigned c = 0; c < 8; ++c) {
-        const Cell cell = tile.cells[c];
-        if (cell.state != MAX_CELL_AGE ||
-            lifecycleLifetime(static_cast<unsigned>(cell.elem)) != 0)
-            return false;
-    }
-    return true;
-#endif
 }
 #endif
 
@@ -516,48 +480,35 @@ bool DeviceWorldView::tileMajorIndex(uint32_t phase, uint32_t xp, uint32_t yp,
     return true;
 }
 
-__host__ __device__
+__device__
 Cell* DeviceWorldView::locate(uint32_t xp, uint32_t yp, uint32_t zp,
                               uint32_t& idx) const noexcept {
-    // Select with ternaries: a runtime index into the tiles[] member of a kernel
-    // parameter makes nvcc copy the whole view to local memory.
+    // Ternaries: runtime-indexing tiles[] spills the view to local memory.
     if (tileMajorIndex(live_phase, xp, yp, zp, idx)) return live_phase ? tiles[1] : tiles[0];
     if (tileMajorIndex(live_phase ^ 1, xp, yp, zp, idx)) return live_phase ? tiles[0] : tiles[1];
-    // Outside the world, or a shell edge/corner no tile of either phase covers
-    // (never simulated; uploaded as BLOCK).
+    // Uncovered shell edge/corner (uploaded as BLOCK).
     return nullptr;
 }
 
-// Visible coordinates; -1 and visible size address the padding shell.
-__host__ __device__
+__device__
 Cell DeviceWorldView::readCell(uint32_t x, uint32_t y, uint32_t z) const noexcept {
     uint32_t idx;
     const Cell* buffer = locate(x + 1, y + 1, z + 1, idx);
     if (!buffer) return Cell{Element::BLOCK, 0};
-#ifdef __CUDA_ARCH__
     return buffer[idx];
-#else
-    Cell c;
-    cudaMemcpy(&c, &buffer[idx], sizeof(Cell), cudaMemcpyDeviceToHost);
-    return c;
-#endif
 }
 
-// Writes the newest copy in place (there is no separate next buffer).
-__host__ __device__
+// Writes the newest copy in place.
+__device__
 void DeviceWorldView::writeCell(uint32_t x, uint32_t y, uint32_t z,
                                 const Cell cell) const noexcept {
     uint32_t idx;
     Cell* buffer = locate(x + 1, y + 1, z + 1, idx);
     if (!buffer) return;
-#ifdef __CUDA_ARCH__
     buffer[idx] = cell;
-#else
-    cudaMemcpy(&buffer[idx], &cell, sizeof(Cell), cudaMemcpyHostToDevice);
-#endif
 }
 
-__host__ __device__
+__device__
 CubeTile DeviceWorldView::readTile(uint32_t x, uint32_t y, uint32_t z) const noexcept {
     CubeTile tile;
     for (unsigned c = 0; c < 8; ++c)
@@ -565,25 +516,19 @@ CubeTile DeviceWorldView::readTile(uint32_t x, uint32_t y, uint32_t z) const noe
     return tile;
 }
 
-__host__ __device__
+__device__
 void DeviceWorldView::writeTile(uint32_t x, uint32_t y, uint32_t z,
                                 const CubeTile& tile) const noexcept {
     for (unsigned c = 0; c < 8; ++c)
         writeCell(x + ((c >> 2) & 1), y + ((c >> 1) & 1), z + (c & 1), tile.cells[c]);
 }
 #else
-__host__ __device__
+__device__
 Cell DeviceWorldView::readCell(uint32_t x, uint32_t y, uint32_t z) const noexcept {
-#ifdef __CUDA_ARCH__
     return readBuffer()[index(x, y, z)];
-#else
-    Cell c;
-    cudaMemcpy(&c, &readBuffer()[index(x, y, z)], sizeof(Cell), cudaMemcpyDeviceToHost);
-    return c;
-#endif
 }
 
-__host__ __device__
+__device__
 CubeTile DeviceWorldView::readTile(uint32_t x, uint32_t y, uint32_t z) const noexcept {
     CubeTile tile;
     const uint32_t base = index(x, y, z);
@@ -592,26 +537,18 @@ CubeTile DeviceWorldView::readTile(uint32_t x, uint32_t y, uint32_t z) const noe
         const uint32_t dy = (c >> 1) & 1;
         const uint32_t dz = c & 1;
         const uint32_t ind = base + m_pad * k_pad * dx + k_pad * dy + dz;
-#ifdef __CUDA_ARCH__
         tile.cells[c] = readBuffer()[ind];
-#else
-        cudaMemcpy(&tile.cells[c], &readBuffer()[ind], sizeof(Cell), cudaMemcpyDeviceToHost);
-#endif
     }
     return tile;
 }
 
-__host__ __device__
+__device__
 void DeviceWorldView::writeCell(uint32_t x, uint32_t y, uint32_t z,
                                 const Cell cell) const noexcept {
-#ifdef __CUDA_ARCH__
     writeBuffer()[index(x, y, z)] = cell;
-#else
-    cudaMemcpy(&writeBuffer()[index(x, y, z)], &cell, sizeof(Cell), cudaMemcpyHostToDevice);
-#endif
 }
 
-__host__ __device__
+__device__
 void DeviceWorldView::writeTile(uint32_t x, uint32_t y, uint32_t z,
                                 const CubeTile& tile) const noexcept {
     const uint32_t base = index(x, y, z);
@@ -620,34 +557,30 @@ void DeviceWorldView::writeTile(uint32_t x, uint32_t y, uint32_t z,
         const uint32_t dy = (c >> 1) & 1;
         const uint32_t dz = c & 1;
         const uint32_t ind = base + m_pad * k_pad * dx + k_pad * dy + dz;
-#ifdef __CUDA_ARCH__
         writeBuffer()[ind] = tile.cells[c];
-#else
-        cudaMemcpy(&writeBuffer()[ind], &tile.cells[c], sizeof(Cell), cudaMemcpyHostToDevice);
-#endif
     }
 }
 #endif
 
-__host__ __device__
+__device__
 Cell DeviceWorldView::readCell(Coord c) const noexcept {
     return readCell(static_cast<uint32_t>(c.x), static_cast<uint32_t>(c.y),
                     static_cast<uint32_t>(c.z));
 }
 
-__host__ __device__
+__device__
 CubeTile DeviceWorldView::readTile(Coord c) const noexcept {
     return readTile(static_cast<uint32_t>(c.x), static_cast<uint32_t>(c.y),
                     static_cast<uint32_t>(c.z));
 }
 
-__host__ __device__
+__device__
 void DeviceWorldView::writeCell(Coord c, Cell cell) const noexcept {
     writeCell(static_cast<uint32_t>(c.x), static_cast<uint32_t>(c.y),
               static_cast<uint32_t>(c.z), cell);
 }
 
-__host__ __device__
+__device__
 void DeviceWorldView::writeTile(Coord c, const CubeTile& tile) const noexcept {
     writeTile(static_cast<uint32_t>(c.x), static_cast<uint32_t>(c.y),
               static_cast<uint32_t>(c.z), tile);
@@ -691,8 +624,7 @@ __device__ __forceinline__ static void tileCoords(uint32_t tile_id, uint32_t til
 }
 
 #ifdef MEEP_FEATURE_DIRTY
-// Both change maps stay read-only during gathering. The following update
-// kernel may overwrite this partition's old changes after activity is frozen.
+// Change maps are read-only here; the next update may overwrite them.
 __device__ static bool gatherTileActivity(const uint32_t* own_dirty, const uint32_t* prev_dirty,
                                           uint32_t tile_id, uint32_t tile_phase,
                                           uint32_t tx, uint32_t ty, uint32_t tz,
@@ -701,9 +633,8 @@ __device__ static bool gatherTileActivity(const uint32_t* own_dirty, const uint3
     if (own_dirty[tile_id >> 5] & (1u << (tile_id & 31)))
         return true;
 
-    // Phase 0 gathers {-1,0}; phase 1 gathers {0,1} on each axis.
-    // At the shell, clamp the missing neighbor to its valid overlapping partner.
-    // Duplicating that bit does not change whether any neighbor is dirty.
+    // Phase 0 gathers {-1,0}, phase 1 {0,1} per axis; missing shell
+    // neighbors clamp to a valid one (duplicates are harmless).
     const uint32_t back = tile_phase ^ 1; // 1 for phase 0, else 0.
     const uint32_t stride_x = prev_tiles_y * prev_tiles_z;
     const uint32_t stride_y = prev_tiles_z;
@@ -755,22 +686,20 @@ __device__ __forceinline__ static uint64_t tileToBits(const CubeTile& tile) {
 }
 #endif
 
-// One tile step: (AGE) aging and lifecycles first, then the face transition.
+// One tile step: aging (AGE), then the face transition.
 __device__ __forceinline__ static CubeTile advanceTile(DeviceLUTView lut, CubeTile tile,
                                                       uint32_t face_phase MEEP_AGE_PARAM) {
 #if MEEP_FEATURE_AGE
-    // Ages only move on aging ticks, and a lifecycle can only expire right after
-    // an increment (the LUT resets ages to 0 when it changes an element), so
-    // other ticks skip aging entirely. Uniform per launch: no divergence.
+    // Lifecycles only expire right after an increment, so non-aging ticks skip
+    // aging. Uniform per launch: no divergence.
     if (age_step) tile = ageTile(tile, true);
 #endif
     return stateTransition(lut, tile, face_phase);
 }
 
 #if MEEP_FEATURE_AGE && defined(MEEP_FEATURE_DIRTY) && !defined(MEEP_FEATURE_TILEMAJOR)
-// AGE dirty rule: any byte changed (aging, movement, element) or a cell can
-// still age or transform. Aging happens only every AGE_TICK_PERIOD ticks, so
-// an unchanged but unsettled tile must stay awake for the next aging tick.
+// AGE dirty: any byte changed, or the tile is unsettled (it must stay awake
+// for the next aging tick).
 __device__ __forceinline__ static bool tileDirty(const CubeTile& before,
                                                  const CubeTile& after) {
     return tileToBits(after) != tileToBits(before) || !tileSettled(after);
@@ -792,18 +721,8 @@ __device__ __forceinline__ static void storeTileBits(Cell* buffer, uint32_t tile
     reinterpret_cast<uint64_t*>(buffer)[tile_id] = bits;
 }
 
-// First tick of phase p: assemble tile `tile_id` from the newest copies of its
-// cells. Cells covered by phase q = p^1 come from tiles[q]; padding cells that
-// q does not cover were last written by phase p itself, so they come from this
-// tile's own previous bytes in tiles[p].
-//
-// Per axis, p-tile t overlaps q-tiles t-q (its low half) and t+p (its high half),
-// and cell c of the p-tile is byte 7-c of its source tile. The low source is
-// missing when q == 1 and t == 0; the high one when t+p is past q's grid.
-// Unsigned wrap keeps base+stride exact even when the unused low source underflows.
-//
-// Takes plain values: a reference to the kernel's DeviceWorldView parameter
-// makes nvcc copy the whole struct to local memory in every thread.
+// First tick of phase p: build the tile from tiles[p^1], falling back to its own
+// old bytes in tiles[p] for cells p^1 doesn't cover. Plain values avoid a local-memory view copy.
 __device__ __forceinline__ static uint64_t gatherTileBits(
         const Cell* source, const Cell* own, uint32_t p, uint32_t tx, uint32_t ty,
         uint32_t tz, uint32_t qx, uint32_t qy, uint32_t qz, uint32_t tile_id) {
@@ -842,8 +761,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     // No early return: every lane must reach the warp ballot below.
     const bool in_range = tile_id < tile_count;
 #ifdef MEEP_FEATURE_DIRTY
-    // Inactive tiles are already current in tiles[tile_phase]: none of their
-    // cells changed since this phase last wrote them. Skip reads and writes.
+    // Inactive tiles are already current in tiles[tile_phase]: skip them.
     const bool active = in_range && buffers.checkTileDirty(tile_id);
     bool dirty = false;
 #else
@@ -871,9 +789,8 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
         if (face_phase == 0 || after != before)
             storeTileBits(own, tile_id, after);
 #ifdef MEEP_FEATURE_DIRTY
-        // Full-byte compare, not material-only operator==: skipping a tile
-        // relies on tiles[p] being current, so state-only changes (AGE moves
-        // ages with their cells) must also wake the overlapping tiles.
+        // Full-byte compare: state-only changes must also wake neighbors,
+        // since skipped tiles rely on tiles[p] being current.
 #if MEEP_FEATURE_AGE
         dirty = after != before || !tileSettled(next_tile);
 #else
@@ -895,8 +812,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 #endif
 }
 #elif defined(MEEP_FEATURE_1WORLDBUF)
-// In place: a phase's tiles are disjoint and each thread reads its 8 cells
-// before writing them, so no thread observes another's partial update.
+// In place: a phase's tiles are disjoint, so no thread sees a partial update.
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
                                   uint32_t face_phase MEEP_AGE_PARAM) {
@@ -914,7 +830,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     if (active) {
         uint32_t tx, ty, tz;
         tileCoords(tile_id, buffers.tilesY(tile_phase), buffers.tilesZ(tile_phase), tx, ty, tz);
-        // Partition origins are padded coordinates; expose visible-world origins.
+        // Padded origins -> visible-world origins.
         const Coord origin(static_cast<int>(2 * tx + tile_phase) - 1,
                            static_cast<int>(2 * ty + tile_phase) - 1,
                            static_cast<int>(2 * tz + tile_phase) - 1);
@@ -955,7 +871,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     uint32_t tx, ty, tz;
     tileCoords(tile_id, buffers.tilesY(tile_phase), buffers.tilesZ(tile_phase), tx, ty, tz);
 
-    // Partition origins are padded coordinates; expose visible-world origins.
+    // Padded origins -> visible-world origins.
     const Coord origin(static_cast<int>(2 * tx + tile_phase) - 1,
                        static_cast<int>(2 * ty + tile_phase) - 1,
                        static_cast<int>(2 * tz + tile_phase) - 1);
@@ -972,7 +888,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 #else
     const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_ARG);
 #endif
-    // Sleeping tiles still carry their complete Cell state into the next buffer.
+    // Sleeping tiles still copy into the next buffer.
     buffers.writeTile(origin, next_tile);
 
 #ifdef MEEP_FEATURE_DIRTY
@@ -994,7 +910,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 #endif // buffer model
 
 __device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase) {
-    // Start from the input so unpacked faces only overwrite their own cells.
+    // Unpacked faces overwrite only their own cells.
     CubeTile next_tile = tile;
 
     if (face_phase == 0) { // X faces

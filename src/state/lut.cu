@@ -9,7 +9,7 @@
 #include <filesystem>
 #include <vector>
 
-// Face encoding: material IDs in top-left, top-right, bottom-left, bottom-right order.
+// Face: material IDs in tl, tr, bl, br order.
 LUT::LUT(const char* f) : d_lut(nullptr), d_age_lut(nullptr), symmetry(false), age(false) {
     std::filesystem::path path(f);
 
@@ -199,8 +199,7 @@ AgeLUTEntry DeviceLUTView::lookupAge(FaceETile index) {
             (origins >> (mirrored_position * ORIGIN_BITS))
             & ORIGIN_MASK;
 
-        // Input-origin positions must also be reflected.
-        // The reset code remains unchanged.
+        // Reflect origin positions too; the reset code is unchanged.
         if (origin != RESET_ORIGIN_CODE) {
             origin ^= 1u;
         }
@@ -237,11 +236,8 @@ void unpackFace(FaceETile face, CubeTile& tile, unsigned tl, unsigned tr,
 
 #if MEEP_FEATURE_AGE
 
-// Cell lifecycles: once a cell's age reaches `lifetime` (1..MAX_CELL_AGE), it
-// becomes `next` with age 0. Elements not listed never change (lifetime 0).
-// Element IDs follow the Element enum (state.hpp). Keep in sync with
-// `lifecycles` in lut_gen.py; tests/world_age checks the generated
-// .lifecycle.bin against this table.
+// Cell lifecycles; unlisted elements never change. Keep in sync with
+// lut_gen.py (tests/world_age checks).
 struct LifecycleRule {
     std::uint8_t element, next, lifetime;
 };
@@ -269,8 +265,7 @@ static constexpr std::uint64_t packLifecycleWord(unsigned first_element) {
     return word;
 }
 
-// The table folded into two compile-time words: device code extracts a byte
-// with shifts (no memory access, no runtime-indexed array).
+// Table folded into two constants: lookups are shifts, no memory access.
 constexpr std::uint64_t LIFECYCLE_LO = packLifecycleWord(0); // Elements 0-7.
 constexpr std::uint64_t LIFECYCLE_HI = packLifecycleWord(8); // Elements 8-15.
 
@@ -285,9 +280,8 @@ MEEP_HOST_DEVICE unsigned lifecycleNext(unsigned element) {
     return lifecycleEntry(element) & (LUT_ELEMENT_COUNT - 1);
 }
 
-// The 16-byte table sits in four 32-bit constants; PRMT (__byte_perm) picks
-// one of 8 bytes per selector nibble, so two PRMTs cover elements 0-7 and
-// 8-15 for four cells, and element bit 3 chooses between them per byte.
+// Two __byte_perm (PRMT) lookups cover elements 0-7 and 8-15; element bit 3
+// picks per byte.
 __device__ std::uint32_t lifecycleEntries4(std::uint32_t elements) {
     constexpr std::uint32_t table0 = static_cast<std::uint32_t>(LIFECYCLE_LO);       // 0-3
     constexpr std::uint32_t table1 = static_cast<std::uint32_t>(LIFECYCLE_LO >> 32); // 4-7
@@ -326,9 +320,8 @@ void unpackAgeFace(
         tl, tr, bl, br
     };
 
-    // Snapshot the input ages before writing any outputs. Scalars selected
-    // with ternaries, not an array indexed by the runtime origin: that
-    // indexing put the array in local memory in every updateTile thread.
+    // Snapshot input ages first; ternaries, not a runtime-indexed array,
+    // keep them out of local memory.
     const unsigned age_tl = input.cells[tl].state;
     const unsigned age_tr = input.cells[tr].state;
     const unsigned age_bl = input.cells[bl].state;
@@ -357,7 +350,7 @@ void unpackAgeFace(
 
         destination.elem = static_cast<Element>(element);
 
-        // Origin codes 0-3 are positions tl, tr, bl, br; RESET_ORIGIN_CODE is age 0.
+        // Origins 0-3 = tl, tr, bl, br; RESET_ORIGIN_CODE = age 0.
         const unsigned age =
             origin == 0 ? age_tl :
             origin == 1 ? age_tr :

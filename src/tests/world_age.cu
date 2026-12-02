@@ -1,6 +1,7 @@
 // AGE builds: cell aging, lifecycles, and the settled-aware dirty rule.
-// 1. Host checks of ageTile/tileSettled against hand-worked sequences, and of
-//    the hardcoded lifecycle table against lut_gen.py's .lifecycle.bin.
+// 1. Device ageTile/tileSettled (run through a wrapper kernel) against
+//    hand-worked sequences and, exhaustively, against the scalar reference
+//    below; the hardcoded lifecycle table against lut_gen.py's .lifecycle.bin.
 // 2. A mixed world run against a full-update CPU reference (every tile ages and
 //    transitions every tick), comparing every cell byte and, in DIRTY builds,
 //    the activity and change bitmaps. Works for every world buffer model.
@@ -42,6 +43,80 @@ void requireTile(const CubeTile& tile, Element element, unsigned age, const std:
                 " age " + std::to_string(unsigned(cell.state)));
 }
 
+uint64_t tileBits(const CubeTile& tile) {
+    uint64_t bits;
+    std::memcpy(&bits, &tile, sizeof(bits));
+    return bits;
+}
+
+// Scalar reference for the device's 4-cells-per-word ageTile/tileSettled.
+CubeTile refAgeTile(CubeTile tile, bool age_step) {
+    for (Cell& cell : tile.cells) {
+        unsigned age = cell.state;
+        if (age_step && age < MAX_CELL_AGE) ++age;
+        const unsigned element = static_cast<unsigned>(cell.elem);
+        const unsigned lifetime = lifecycleLifetime(element);
+        if (lifetime != 0 && age >= lifetime) {
+            cell.elem = static_cast<Element>(lifecycleNext(element));
+            age = 0;
+        }
+        cell.state = static_cast<uint8_t>(age);
+    }
+    return tile;
+}
+
+bool refTileSettled(const CubeTile& tile) {
+    for (const Cell& cell : tile.cells)
+        if (cell.state != MAX_CELL_AGE ||
+            lifecycleLifetime(static_cast<unsigned>(cell.elem)) != 0)
+            return false;
+    return true;
+}
+
+__global__ void ageTilesKernel(const CubeTile* in, CubeTile* out, bool* settled,
+                               unsigned count, bool age_step) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    out[i] = ageTile(in[i], age_step);
+    settled[i] = tileSettled(in[i]);
+}
+
+// Runs the device helpers on every tile: aged[i] = ageTile(tiles[i]),
+// settled[i] = tileSettled(tiles[i]).
+struct DeviceAging {
+    std::vector<CubeTile> aged;
+    std::vector<bool> settled;
+};
+
+DeviceAging runDeviceAging(const std::vector<CubeTile>& tiles, bool age_step) {
+    const unsigned count = static_cast<unsigned>(tiles.size());
+    CubeTile *d_in = nullptr, *d_out = nullptr;
+    bool* d_settled = nullptr;
+    CUDA_CHECK(cudaMalloc(&d_in, count * sizeof(CubeTile)));
+    CUDA_CHECK(cudaMalloc(&d_out, count * sizeof(CubeTile)));
+    CUDA_CHECK(cudaMalloc(&d_settled, count * sizeof(bool)));
+    CUDA_CHECK(cudaMemcpy(d_in, tiles.data(), count * sizeof(CubeTile), cudaMemcpyHostToDevice));
+    ageTilesKernel<<<(count + 255) / 256, 256>>>(d_in, d_out, d_settled, count, age_step);
+    CUDA_CHECK(cudaGetLastError());
+    DeviceAging result{std::vector<CubeTile>(count), {}};
+    std::unique_ptr<bool[]> settled(new bool[count]);
+    CUDA_CHECK(cudaMemcpy(result.aged.data(), d_out, count * sizeof(CubeTile), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(settled.get(), d_settled, count * sizeof(bool), cudaMemcpyDeviceToHost));
+    result.settled.assign(settled.get(), settled.get() + count);
+    cudaFree(d_in);
+    cudaFree(d_out);
+    cudaFree(d_settled);
+    return result;
+}
+
+CubeTile deviceAgeTile(const CubeTile& tile, bool age_step) {
+    return runDeviceAging({tile}, age_step).aged[0];
+}
+
+bool deviceTileSettled(const CubeTile& tile) {
+    return runDeviceAging({tile}, false).settled[0];
+}
+
 void checkHelpers(const std::filesystem::path& lut_path) {
     // The device's 4-cells-per-word aging assumes byte = age << 4 | element.
     const Cell layout{static_cast<Element>(0xA), 0x5};
@@ -51,23 +126,23 @@ void checkHelpers(const std::filesystem::path& lut_path) {
 
     // AIR (no lifecycle) ages 0 -> 15 one step at a time, then saturates.
     CubeTile tile = filledTile(Element::AIR, 0);
-    require(!tileSettled(tile), "Fresh AIR must not be settled");
+    require(!deviceTileSettled(tile), "Fresh AIR must not be settled");
     for (unsigned step = 1; step <= 15; ++step) {
-        tile = ageTile(tile, true);
+        tile = deviceAgeTile(tile, true);
         requireTile(tile, Element::AIR, step, "AIR step " + std::to_string(step));
-        require(tileSettled(tile) == (step == 15), "AIR settles exactly at age 15");
+        require(deviceTileSettled(tile) == (step == 15), "AIR settles exactly at age 15");
     }
-    tile = ageTile(tile, true);
+    tile = deviceAgeTile(tile, true);
     requireTile(tile, Element::AIR, 15, "AIR saturates");
-    require(tileSettled(tile), "Saturated AIR stays settled");
+    require(deviceTileSettled(tile), "Saturated AIR stays settled");
 
     // Non-aging ticks leave ages alone.
-    requireTile(ageTile(filledTile(Element::WATER, 3), false), Element::WATER, 3, "No age step");
+    requireTile(deviceAgeTile(filledTile(Element::WATER, 3), false), Element::WATER, 3, "No age step");
 
     // LAVA (lifetime 4): age 2 -> 3 stays LAVA; age 3 -> 4 becomes EARTH at age 0.
-    requireTile(ageTile(filledTile(Element::LAVA, 2), true), Element::LAVA, 3, "LAVA 2+1");
-    requireTile(ageTile(filledTile(Element::LAVA, 3), true), Element::EARTH, 0, "LAVA 3+1");
-    require(!tileSettled(filledTile(Element::LAVA, 15)), "Lifecycle elements never settle");
+    requireTile(deviceAgeTile(filledTile(Element::LAVA, 2), true), Element::LAVA, 3, "LAVA 2+1");
+    requireTile(deviceAgeTile(filledTile(Element::LAVA, 3), true), Element::EARTH, 0, "LAVA 3+1");
+    require(!deviceTileSettled(filledTile(Element::LAVA, 15)), "Lifecycle elements never settle");
 
     // EXPLOSION(2) -> FIRE(3) -> HOTAIR(3) -> AIR, one aging step at a time.
     const std::pair<Element, unsigned> chain[] = {
@@ -76,7 +151,7 @@ void checkHelpers(const std::filesystem::path& lut_path) {
         {Element::HOTAIR, 2},    {Element::AIR, 0},    {Element::AIR, 1}};
     tile = filledTile(Element::EXPLOSION, 0);
     for (unsigned step = 0; step < std::size(chain); ++step) {
-        tile = ageTile(tile, true);
+        tile = deviceAgeTile(tile, true);
         requireTile(tile, chain[step].first, chain[step].second,
                     "Lifecycle chain step " + std::to_string(step + 1));
     }
@@ -101,22 +176,8 @@ void checkHelpers(const std::filesystem::path& lut_path) {
     std::cout << "PASS: aging, saturation, settling, and lifecycle chain\n";
 }
 
-uint64_t tileBits(const CubeTile& tile) {
-    uint64_t bits;
-    std::memcpy(&bits, &tile, sizeof(bits));
-    return bits;
-}
-
-__global__ void ageTilesKernel(const CubeTile* in, CubeTile* out, bool* settled,
-                               unsigned count, bool age_step) {
-    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= count) return;
-    out[i] = ageTile(in[i], age_step);
-    settled[i] = tileSettled(in[i]);
-}
-
-// The device path packs four cells per word; compare it with the host's
-// per-cell path for every cell byte (16 elements x 16 ages) in every position.
+// Compare the device helpers with the scalar reference for every cell byte
+// (16 elements x 16 ages) in every position.
 void checkDeviceAging() {
     std::vector<CubeTile> tiles;
     for (unsigned byte = 0; byte < 256; ++byte)
@@ -133,32 +194,18 @@ void checkDeviceAging() {
         std::memset(&tile, int(byte), sizeof(tile));
         tiles.push_back(tile);
     }
-    const unsigned count = static_cast<unsigned>(tiles.size());
-    CubeTile *d_in = nullptr, *d_out = nullptr;
-    bool* d_settled = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_in, count * sizeof(CubeTile)));
-    CUDA_CHECK(cudaMalloc(&d_out, count * sizeof(CubeTile)));
-    CUDA_CHECK(cudaMalloc(&d_settled, count * sizeof(bool)));
-    CUDA_CHECK(cudaMemcpy(d_in, tiles.data(), count * sizeof(CubeTile), cudaMemcpyHostToDevice));
     for (bool age_step : {false, true}) {
-        ageTilesKernel<<<(count + 255) / 256, 256>>>(d_in, d_out, d_settled, count, age_step);
-        CUDA_CHECK(cudaGetLastError());
-        std::vector<CubeTile> out(count);
-        std::unique_ptr<bool[]> settled(new bool[count]);
-        CUDA_CHECK(cudaMemcpy(out.data(), d_out, count * sizeof(CubeTile), cudaMemcpyDeviceToHost));
-        CUDA_CHECK(cudaMemcpy(settled.get(), d_settled, count * sizeof(bool), cudaMemcpyDeviceToHost));
-        for (unsigned i = 0; i < count; ++i) {
-            require(tileBits(out[i]) == tileBits(ageTile(tiles[i], age_step)),
-                    "Device ageTile differs from host, tile " + std::to_string(i) +
+        const DeviceAging device = runDeviceAging(tiles, age_step);
+        for (size_t i = 0; i < tiles.size(); ++i) {
+            require(tileBits(device.aged[i]) == tileBits(refAgeTile(tiles[i], age_step)),
+                    "Device ageTile differs from reference, tile " + std::to_string(i) +
                     (age_step ? " (aging)" : " (no aging)"));
-            require(settled[i] == tileSettled(tiles[i]),
-                    "Device tileSettled differs from host, tile " + std::to_string(i));
+            require(device.settled[i] == refTileSettled(tiles[i]),
+                    "Device tileSettled differs from reference, tile " + std::to_string(i));
         }
     }
-    cudaFree(d_in);
-    cudaFree(d_out);
-    cudaFree(d_settled);
-    std::cout << "PASS: device 4-cell aging matches host for all " << count << " tiles\n";
+    std::cout << "PASS: device 4-cell aging matches the scalar reference for all "
+              << tiles.size() << " tiles\n";
 }
 
 using Grid = std::array<size_t, 3>;
@@ -284,12 +331,12 @@ void checkWorld(size_t n, size_t m, size_t k, LUT& lut, DeviceLUTView& host_lut,
                         tile.cells[c] = current[indices[c]];
                     }
                     // Aging (and so lifecycle expiry) runs only on aging ticks.
-                    const CubeTile aged = age_step ? ageTile(tile, true) : tile;
+                    const CubeTile aged = age_step ? refAgeTile(tile, true) : tile;
                     for (unsigned c = 0; c < 8; ++c)
                         lifecycle_changes += aged.cells[c].elem != tile.cells[c].elem;
                     const CubeTile result = referenceTransition(host_lut, aged, face);
                     for (unsigned c = 0; c < 8; ++c) next[indices[c]] = result.cells[c];
-                    const bool dirty = tileBits(result) != tileBits(tile) || !tileSettled(result);
+                    const bool dirty = tileBits(result) != tileBits(tile) || !refTileSettled(result);
                     changes[phase][id] = changes[phase][id] || dirty;
                     require(activity[phase][id] || !dirty,
                             "Sleeping tile would have changed: tick=" + std::to_string(tick));

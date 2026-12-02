@@ -11,9 +11,8 @@
 #include <vector>
 #include <glm/vec3.hpp>
 
-// World buffer models (pick at most one flag; neither = default ping-pong):
-// - MEEP_FEATURE_TILEMAJOR: one tile-major buffer per tile phase.
-// - MEEP_FEATURE_1WORLDBUF: one row-major buffer, tiles updated in place.
+// Buffer model: TILEMAJOR (tile-major buffer per phase), 1WORLDBUF (one
+// in-place buffer), or neither (ping-pong).
 #if defined(MEEP_FEATURE_TILEMAJOR) && defined(MEEP_FEATURE_1WORLDBUF)
 #error "TILEMAJOR keeps one buffer per tile phase; it cannot combine with 1WORLDBUF"
 #endif
@@ -54,28 +53,23 @@ struct CubeTile { Cell cells[8]; };
 static_assert(sizeof(Cell) == 1);
 
 #if MEEP_FEATURE_AGE
-// On aging ticks, before the face transition: age every cell by one
-// (saturating) when age_step, then apply lifecycles (lut.hpp). The device path
-// works on four cells per 32-bit word and assumes a cell byte is
-// age << 4 | element (tests/world_age checks the layout).
-MEEP_HOST_DEVICE CubeTile ageTile(CubeTile tile, bool age_step) noexcept;
-// Settled: every cell is at MAX_CELL_AGE and has no lifecycle, so the tile can
-// no longer age or transform. Unsettled tiles stay dirty.
-MEEP_HOST_DEVICE bool tileSettled(const CubeTile& tile) noexcept;
+// Ages each cell (saturating) if age_step, then applies lifecycles.
+// SWAR: assumes cell byte = age << 4 | element.
+MEEP_DEVICE CubeTile ageTile(CubeTile tile, bool age_step) noexcept;
+// True when every cell is at MAX_CELL_AGE with no lifecycle.
+MEEP_DEVICE bool tileSettled(const CubeTile& tile) noexcept;
 #endif
 static_assert(sizeof(CubeTile) == 8 * sizeof(Cell));
 
-// Ticker-side indices are 32-bit: GPUs have no hardware 64-bit integer divide,
-// and WorldState guarantees every padded cell index fits in uint32_t.
+// 32-bit indices (no 64-bit GPU divide); WorldState guarantees they fit.
 struct DeviceWorldView {
 #ifdef MEEP_FEATURE_TILEMAJOR
-  // One buffer per tile phase. Tile t of phase p owns bytes [8t, 8t+8), cell
-  // order (dx<<2)|(dy<<1)|dz. Ticks of phase p update tiles[p]; the first tick
-  // of a phase gathers from tiles[p^1]. live_phase names the newest buffer.
+  // tiles[p]: phase p's tiles, 8 bytes each, cell order (dx<<2)|(dy<<1)|dz.
+  // live_phase names the newest buffer.
   Cell* tiles[2];
   std::uint32_t live_phase;
 #elif defined(MEEP_FEATURE_1WORLDBUF)
-  // Row-major padded; tiles of a phase are disjoint, so ticks update in place.
+  // Row-major padded, updated in place.
   Cell* cells;
 #else
   const Cell* curr;
@@ -87,8 +81,8 @@ struct DeviceWorldView {
   uint32_t* phase0_dirty_next;
   uint32_t* phase1_dirty_next;
 
-  // Read frozen activity; overlap gathering belongs to the activity kernel.
-  MEEP_HOST_DEVICE
+  // Reads the frozen activity bitmap.
+  MEEP_DEVICE
   bool checkTileDirty(std::uint32_t tile_id) const noexcept;
 #endif
 
@@ -99,21 +93,18 @@ struct DeviceWorldView {
     return tilesX(phase) * tilesY(phase) * tilesZ(phase);
   }
 #ifdef MEEP_FEATURE_TILEMAJOR
-  // Padded coordinates -> byte offset in tiles[phase]. False for the padding
-  // cells that phase's tiles do not cover. Every visible cell is covered by both.
+  // Padded coords -> offset in tiles[phase]; false if no tile of phase covers it.
   MEEP_HOST_DEVICE
   bool tileMajorIndex(std::uint32_t phase, std::uint32_t xp, std::uint32_t yp,
                       std::uint32_t zp, std::uint32_t& idx) const noexcept;
-  // Newest copy of a padded cell: the live buffer, else the other phase's
-  // buffer (the live phase never touches cells it does not cover). nullptr for
-  // shell edges/corners that no tile of either phase contains.
-  MEEP_HOST_DEVICE
+  // Buffer holding the newest copy of a padded cell; nullptr if neither phase covers it.
+  MEEP_DEVICE
   Cell* locate(std::uint32_t xp, std::uint32_t yp, std::uint32_t zp,
                std::uint32_t& idx) const noexcept;
 #endif
 
 #ifndef MEEP_FEATURE_TILEMAJOR
-  // Row-major source and destination of a tick (the same buffer in 1WORLDBUF).
+  // Tick source and destination (same buffer in 1WORLDBUF).
 #ifdef MEEP_FEATURE_1WORLDBUF
   MEEP_HOST_DEVICE const Cell* readBuffer() const noexcept { return cells; }
   MEEP_HOST_DEVICE Cell* writeBuffer() const noexcept { return cells; }
@@ -130,8 +121,7 @@ struct DeviceWorldView {
     return visibleN() * visibleM() * visibleK();
   }
 
-  // Visible coordinates (-1 and the visible size address the padding shell)
-  // -> row-major padded index.
+  // Visible coords (-1 / size reach the shell) -> row-major padded index.
   MEEP_HOST_DEVICE
   std::uint32_t index(std::uint32_t x, std::uint32_t y, std::uint32_t z) const noexcept;
   MEEP_HOST_DEVICE
@@ -142,18 +132,19 @@ struct DeviceWorldView {
                  static_cast<int>(row % visible_m),
                  static_cast<int>(ind % visible_k));
   }
-  MEEP_HOST_DEVICE Cell readCell(std::uint32_t x, std::uint32_t y,
-                                 std::uint32_t z) const noexcept;
-  MEEP_HOST_DEVICE Cell readCell(Coord c) const noexcept;
-  MEEP_HOST_DEVICE CubeTile readTile(std::uint32_t x, std::uint32_t y,
-                                     std::uint32_t z) const noexcept;
-  MEEP_HOST_DEVICE CubeTile readTile(Coord c) const noexcept;
-  MEEP_HOST_DEVICE void writeCell(std::uint32_t x, std::uint32_t y,
-                                  std::uint32_t z, Cell cell) const noexcept;
-  MEEP_HOST_DEVICE void writeCell(Coord c, Cell cell) const noexcept;
-  MEEP_HOST_DEVICE void writeTile(std::uint32_t x, std::uint32_t y,
-                                  std::uint32_t z, const CubeTile& tile) const noexcept;
-  MEEP_HOST_DEVICE void writeTile(Coord c, const CubeTile& tile) const noexcept;
+  // Kernels only; host code uses uploadWorld/downloadWorld.
+  MEEP_DEVICE Cell readCell(std::uint32_t x, std::uint32_t y,
+                            std::uint32_t z) const noexcept;
+  MEEP_DEVICE Cell readCell(Coord c) const noexcept;
+  MEEP_DEVICE CubeTile readTile(std::uint32_t x, std::uint32_t y,
+                                std::uint32_t z) const noexcept;
+  MEEP_DEVICE CubeTile readTile(Coord c) const noexcept;
+  MEEP_DEVICE void writeCell(std::uint32_t x, std::uint32_t y,
+                             std::uint32_t z, Cell cell) const noexcept;
+  MEEP_DEVICE void writeCell(Coord c, Cell cell) const noexcept;
+  MEEP_DEVICE void writeTile(std::uint32_t x, std::uint32_t y,
+                             std::uint32_t z, const CubeTile& tile) const noexcept;
+  MEEP_DEVICE void writeTile(Coord c, const CubeTile& tile) const noexcept;
 };
 static_assert(std::is_trivially_copyable_v<DeviceWorldView>);
 
@@ -172,7 +163,7 @@ struct WorldState {
   Cell* d_curr;
   Cell* d_next;
 #endif
-  // Per-world view, refreshed whenever the GPU buffers change roles.
+  // Refreshed whenever the GPU buffers change roles.
   DeviceWorldView device_view;
   cudaStream_t world_tick_stream;
 #ifdef MEEP_FEATURE_DIRTY
@@ -196,19 +187,16 @@ struct WorldState {
   size_t unPaddedIndex(size_t x, size_t y, size_t z) const;
   size_t paddedIndex(size_t x, size_t y, size_t z) const;
   DeviceWorldView deviceView() const;
-  // Layout-independent transfers between the row-major host mirror and the GPU.
-  // uploadWorld copies `world` into every device buffer. downloadWorld returns
-  // the newest published state, row-major padded.
+  // Host mirror <-> GPU in any layout; download returns the newest state, row-major padded.
   void uploadWorld();
   void downloadWorld(std::vector<Cell>& out) const;
 #ifdef MEEP_FEATURE_DIRTY
-  // Call on even ticks before updateWorld, including tick 0. No host wait.
+  // Call on even ticks (incl. 0) before updateWorld.
   void updateActiveTiles(std::size_t tick);
 #endif
   void updateWorld(std::size_t tick, LUT& lut);
   void waitForTick();
-  // Publish the finished tick to device_view: swap, set the live tile phase,
-  // or (1WORLDBUF) nothing, since the single buffer is already current.
+  // Publish the finished tick to device_view (no-op in 1WORLDBUF).
   void swapBuffers();
 
 private:
