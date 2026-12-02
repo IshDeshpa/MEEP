@@ -11,7 +11,6 @@
 #include <stop_token>
 #include <string>
 #include <vector>
-#include <utility>
 
 class GameWindow;
 class RendererGL;
@@ -67,7 +66,7 @@ struct LightSource {
 class RendererGL{
 public:
   void render(WorldState &w, std::mutex &world_mutex);
-  void packFrame();
+  void packFrame(int width, int height);
   bool isGLContextCurrent() const;
   DeviceBufferPtr<CellInstance> buildVisibleCells(WorldState &ws);
   static RendererGL &instance();

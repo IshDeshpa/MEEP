@@ -41,6 +41,10 @@ included WATER scene. File worlds supply their own dimensions; combining
 The `gen_world` tool writes there regardless of the working directory, using
 descriptive filenames such as `world_water_sphere_5x5x5.bin`:
 `make gen_world ARGS=water` (an optional output filename is accepted).
+For a 100x100x100 world with one emitter and a material directly above it, use
+`make gen_world_emitter ARGS=water` from `src/`. An optional output filename
+can follow the element name. The emitter rules do not emit AIR, BLOCK, EMITTER,
+or VOID.
 
 For custom dimensions, sphere radii, centers, or multiple spheres, use JSON:
 

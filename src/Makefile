@@ -41,7 +41,7 @@ DEBUG    ?= 0
 
 # One comma-separated list controls rendering, scan, and simulation features.
 # Simulation features: AGE, PROBABILITY, SYMMETRY.
-FEATURES ?= LIGHTING,TRANSPARENCY,FACEMASK,DYNAMIC_SCAN
+FEATURES ?= LIGHTING,TRANSPARENCY,FACEMASK,DYNAMIC_SCAN,SYMMETRY
 # Added on top of FEATURES, e.g. `make run EXTRA_FEATURES=AGE` keeps the defaults.
 EXTRA_FEATURES ?=
 empty :=
@@ -338,6 +338,9 @@ lut-bench: $(LUT_BENCH)
 gen_world:
 	$(PYTHON) tests/gen_world.py $(ARGS)
 
+gen_world_emitter:
+	$(PYTHON) tests/gen_world_emitter.py $(ARGS)
+
 # Input conversion/default checks require neither CUDA nor an X display.
 test-mouse: $(OBJ_DIR)/host-tests/mouse_input_test
 	./$(OBJ_DIR)/host-tests/mouse_input_test
@@ -409,6 +412,7 @@ help:
 	@echo "  new-lut             generate/update $(LUT) from the current feature settings"
 	@echo "  lut-bench           build the standalone simulation benchmark"
 	@echo "  gen_world           generate a world with ARGS='ELEMENT [OUTPUT]' or '--json INPUT [OUTPUT]'"
+	@echo "  gen_world_emitter   generate a single emitter with ARGS='ELEMENT [OUTPUT]'"
 	@echo "  test-mouse          run host mouse input/default checks (no CUDA or display needed)"
 	@echo "  <test-name>         build tests/<test-name>.cpp into $(OBJ_DIR)/$(TEST_DIR)/<test-name>"
 	@echo "  run-<test-name>     build and run that test"
@@ -483,4 +487,4 @@ clean:
 # Preserve compiled intermediates, but let missing runtime data be regenerated.
 .SECONDARY: $(OBJS) $(TEST_CPP_OBJS) $(TEST_CU_OBJS) $(TEST_CPP_TARGETS) $(TEST_CU_TARGETS)
 
-.PHONY: all run lut alpha-lut new-lut gen_world test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean lut-bench
+.PHONY: all run lut alpha-lut new-lut gen_world gen_world_emitter test-mouse force-main-mode $(TEST_NAMES) $(TEST_NAMES:%=run-%) format $(FORMAT_TARGETS) help clean lut-bench

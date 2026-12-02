@@ -290,6 +290,7 @@ int main(int argc, char* argv[]){
         printf("%s %.2f TPS\n", world_tick.name.c_str(), world_tick.averageTPS(10));
         printf("%s %.2f TPS\n", render_tick.name.c_str(), render_tick.averageTPS(10));
         printf("%s %.2f TPS\n", input_tick.name.c_str(), input_tick.averageTPS(10));
+        printf("Max FPS achievable = %.2f\n", render_tick.maxTPS(10));
         fflush(stdout);
         std::this_thread::sleep_for(std::chrono::seconds(1));
       }
