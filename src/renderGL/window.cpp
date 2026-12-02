@@ -150,7 +150,6 @@ void GameWindow::initGL(){
     egl_surface = eglCreateWindowSurface(egl_display, config, static_cast<EGLNativeWindowType>(window), nullptr);
     if (egl_surface == EGL_NO_SURFACE || !eglMakeCurrent(egl_display, egl_surface, egl_surface, gl_context))
       throw std::runtime_error("Unable to create or activate EGL window surface");
-    std::fprintf(stderr, "Presentation: EGL window surface\n");
   } catch (const std::exception &error) {
     std::fprintf(stderr, "EGL presentation unavailable (%s); falling back to GLX\n", error.what());
     destroyGLContext();
@@ -250,7 +249,25 @@ void GameWindow::initGL(){
       glDeleteBuffers(1, &probe);
     }
     cuda_gl_interop = cuda_matches;
-    std::fprintf(stderr, "OpenGL buffer transfer: %s\n", cuda_gl_interop ? "CUDA interop" : "host copy");
+    const auto gl_string = [](GLenum name) {
+      const auto *value = glGetString(name);
+      return value ? reinterpret_cast<const char *>(value) : "unavailable";
+    };
+    std::fprintf(stderr,
+                 "Display configuration:\n"
+                 "  X display: %s (screen %d)\n"
+                 "  Presentation: %s\n"
+                 "  OpenGL vendor: %s\n"
+                 "  OpenGL renderer: %s\n"
+                 "  OpenGL version: %s\n"
+                 "  Render size: %d x %d\n"
+                 "  CUDA device: %d\n"
+                 "  OpenGL buffer transfer: %s\n",
+                 DisplayString(disp), screen,
+                 usesEglPresentation() ? "EGL window surface" : "GLX pbuffer",
+                 gl_string(GL_VENDOR), gl_string(GL_RENDERER), gl_string(GL_VERSION),
+                 SCREEN_WIDTH, SCREEN_HEIGHT, cuda_device,
+                 cuda_gl_interop ? "CUDA interop" : "host copy");
 
     glGenFramebuffers(1, &framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);

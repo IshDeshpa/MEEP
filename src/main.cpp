@@ -17,6 +17,7 @@ using Camera = CameraGL;
 #include <cmath>
 #include <exception>
 #include <future>
+#include <filesystem>
 #include <glm/geometric.hpp>
 #include <iostream>
 #include <memory>
@@ -224,6 +225,10 @@ int main(int argc, char* argv[]){
     Renderer& renderer = Renderer::instance();
 #endif
     Camera& camera = Camera::instance();
+    if (world_path && std::filesystem::path(world_path).filename() == "elem_spheres.bin") {
+      camera.setPose(ELEM_SPHERES_CAMERA_POSITION,
+                     ELEM_SPHERES_CAMERA_TARGET - ELEM_SPHERES_CAMERA_POSITION);
+    }
 
     // start world running function
     //    needs to take tick rate, which can be changed by user during runtime, into account. 

@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -314,39 +315,44 @@ template unsigned meep::scan::sweepPadded<uint8_t>(DeviceBuffer<uint8_t>&, Devic
 template unsigned meep::scan::sweepPadded<uint16_t>(DeviceBuffer<uint16_t>&, DeviceBuffer<uint32_t>&, std::size_t, cudaStream_t);
 template unsigned meep::scan::sweepPadded<uint32_t>(DeviceBuffer<uint32_t>&, DeviceBuffer<uint32_t>&, std::size_t, cudaStream_t);
 
+template <unsigned AddsPerThread>
 __global__ void blockSumsPlusScannedBlocks(
-  uint32_t *aux,
+  const uint32_t *aux,
   uint32_t *out,
   unsigned out_sz
 ){
-
-  unsigned ind = threadIdx.x;
-  unsigned ofs = blockIdx.x * blockDim.x;
-
-  if (ofs + ind < out_sz)
-    out[ofs + ind] += aux[blockIdx.x];
+  static_assert(AddsPerThread > 0);
+  const unsigned block_start = blockIdx.x * blockDim.x * AddsPerThread;
+  const uint32_t increment = aux[blockIdx.x];
+  for (unsigned i = 0; i < AddsPerThread; ++i) {
+    const unsigned ind = block_start + threadIdx.x + i * blockDim.x;
+    if (ind < out_sz) out[ind] += increment;
+  }
 }
 
 // partition the array, using a version of the small single block kernels
 // Recursively scan block totals when they do not fit in one scan block.
 template <meep::scan::ScanInput T>
-unsigned meep::scan::large(
+static void largeAsync(
     DeviceBuffer<T> &gpu_in, 
     DeviceBuffer<uint32_t> &gpu_out, 
     std::size_t sz, 
     cudaStream_t render_stream,
-    Selector selector
+    meep::scan::Selector selector,
+    std::vector<std::unique_ptr<DeviceBuffer<uint32_t>>> &buffers
 ){
-  if(sz == 0) return 0;
+  if(sz == 0) return;
 
   unsigned threads_per_block = 256;
   const std::size_t padded_sz = (sz / threads_per_block + (sz % threads_per_block != 0)) * threads_per_block;
   const std::size_t blocks = padded_sz / threads_per_block;
-  DeviceBuffer<uint32_t> aux(blocks);
-  DeviceBuffer<uint32_t> aux_scan(blocks);
+  buffers.push_back(std::make_unique<DeviceBuffer<uint32_t>>(blocks));
+  auto &aux = *buffers.back();
+  buffers.push_back(std::make_unique<DeviceBuffer<uint32_t>>(blocks));
+  auto &aux_scan = *buffers.back();
  
   switch (selector) {
-    case Selector::NAIVE:
+    case meep::scan::Selector::NAIVE:
       scanNaiveImproved<T><<<blocks, threads_per_block, 2 * threads_per_block * sizeof(uint32_t), render_stream>>>(
         gpu_in.data(),
         gpu_out.data(),
@@ -354,7 +360,7 @@ unsigned meep::scan::large(
         aux.data()
       ); 
       break;
-    case Selector::SWEEP:
+    case meep::scan::Selector::SWEEP:
       scanSweep<T><<<blocks, threads_per_block, threads_per_block * sizeof(uint32_t), render_stream>>>(
         gpu_in.data(),
         gpu_out.data(),
@@ -362,7 +368,7 @@ unsigned meep::scan::large(
         aux.data()
       ); 
       break;
-    case Selector::SWEEP_PAD:
+    case meep::scan::Selector::SWEEP_PAD:
       scanSweepPadded<T><<<blocks, threads_per_block, (indToPadded(threads_per_block - 1) + 1) * sizeof(uint32_t), render_stream>>>(
         gpu_in.data(),
         gpu_out.data(),
@@ -371,16 +377,16 @@ unsigned meep::scan::large(
       ); 
       break;
   }
-  KERNEL_CHECK_STREAM(render_stream); // synchronize to make sure the partitioned scans are finished
+  CUDA_CHECK(cudaGetLastError());
 
   // now, aux has the totals of each block
   // run a scan across it
   if (blocks > threads_per_block) {
     // recursive call!
-    large(aux, aux_scan, blocks, render_stream, selector);
+    largeAsync(aux, aux_scan, blocks, render_stream, selector, buffers);
   } else {
     switch (selector) {
-      case Selector::NAIVE:
+      case meep::scan::Selector::NAIVE:
         scanNaiveImproved<uint32_t><<<1, blocks, 2 * blocks * sizeof(uint32_t), render_stream>>>(
           aux.data(),
           aux_scan.data(),
@@ -388,7 +394,7 @@ unsigned meep::scan::large(
           nullptr
         ); 
         break;
-      case Selector::SWEEP:
+      case meep::scan::Selector::SWEEP:
       {
         unsigned padded_blocks = std::bit_ceil(blocks);
         scanSweep<uint32_t><<<1, padded_blocks, padded_blocks * sizeof(uint32_t), render_stream>>>(
@@ -399,7 +405,7 @@ unsigned meep::scan::large(
         ); 
       }
         break;
-      case Selector::SWEEP_PAD:
+      case meep::scan::Selector::SWEEP_PAD:
       {
         unsigned padded_blocks = std::bit_ceil(blocks);
         scanSweepPadded<uint32_t><<<1, padded_blocks, (indToPadded(padded_blocks - 1) + 1) * sizeof(uint32_t), render_stream>>>(
@@ -411,13 +417,25 @@ unsigned meep::scan::large(
       }
         break;
     }
-    KERNEL_CHECK_STREAM(render_stream);
+    CUDA_CHECK(cudaGetLastError());
   }
 
   // now we do a uniform add
-  blockSumsPlusScannedBlocks<<<blocks, threads_per_block, 0, render_stream>>>(aux_scan.data(), gpu_out.data(), sz);
-  KERNEL_CHECK_STREAM(render_stream);
+  constexpr unsigned adds_per_thread = 2;
+  static_assert(256 % adds_per_thread == 0);
+  blockSumsPlusScannedBlocks<adds_per_thread><<<blocks, threads_per_block / adds_per_thread, 0, render_stream>>>(
+      aux_scan.data(), gpu_out.data(), sz);
+  CUDA_CHECK(cudaGetLastError());
+}
 
+template <meep::scan::ScanInput T>
+unsigned meep::scan::large(DeviceBuffer<T> &gpu_in, DeviceBuffer<uint32_t> &gpu_out,
+                           std::size_t sz, cudaStream_t render_stream, Selector selector){
+  if (sz == 0) return 0;
+  // Keep all intermediate buffers alive until their stream work has finished.
+  std::vector<std::unique_ptr<DeviceBuffer<uint32_t>>> buffers;
+  largeAsync(gpu_in, gpu_out, sz, render_stream, selector, buffers);
+  CUDA_CHECK(cudaStreamSynchronize(render_stream));
   return gpu_out.get(sz - 1) + gpu_in.get(sz - 1);
 }
 

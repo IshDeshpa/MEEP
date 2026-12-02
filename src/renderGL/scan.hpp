@@ -43,7 +43,7 @@ unsigned dynamic(DeviceBuffer<T> &gpu_in, DeviceBuffer<uint32_t> &gpu_out,
                  std::size_t sz, cudaStream_t render_stream) {
   if (sz < (std::size_t{1} << 14))
     return naiveCPU(gpu_in, gpu_out, sz, render_stream);
-  return large(gpu_in, gpu_out, sz, render_stream, Selector::SWEEP_PAD);
+  return large(gpu_in, gpu_out, sz, render_stream, Selector::NAIVE);
 }
 
 // Default to the original naive scan when no scan feature is specified.

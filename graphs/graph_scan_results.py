@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import math
 from collections import defaultdict
 from pathlib import Path
 
@@ -47,6 +48,27 @@ def main():
         ax.legend()
         return fig, ax
 
+    def zoom_y_axis(ax, values):
+        # Use the interquartile range to keep isolated extremes from flattening
+        # the cluster. Points outside the resulting limits are clipped.
+        values = sorted(values)
+        def percentile(fraction):
+            index = (len(values) - 1) * fraction
+            lower = math.floor(index)
+            upper = math.ceil(index)
+            return values[lower] + (values[upper] - values[lower]) * (index - lower)
+
+        q1, q3 = percentile(0.25), percentile(0.75)
+        spread = q3 - q1
+        retained = [value for value in values if q1 - 1.5 * spread <= value <= q3 + 1.5 * spread]
+        low, high = min(retained), max(retained)
+        margin = max((high - low) * 0.1, high * 0.02, 1e-9)
+        ax.set_ylim(max(0, low - margin), high + margin)
+        clipped = len(values) - len(retained)
+        if clipped:
+            ax.text(0.01, 0.99, f"{clipped} outlier point(s) excluded from y-axis scaling",
+                    transform=ax.transAxes, va="top", fontsize="small")
+
     fig, _ = plot("Scan performance")
     fig.tight_layout()
 
@@ -70,18 +92,54 @@ def main():
         zoom_ax.set_xlim(left / 1.2, right * 1.2)
         visible_times = [timing for points in series.values() for size, timing in points
                          if left <= size <= right]
-        low, high = min(visible_times), max(visible_times)
-        margin = max((high - low) * 0.1, high * 0.02, 1e-9)
-        zoom_ax.set_ylim(max(0, low - margin), high + margin)
+        zoom_y_axis(zoom_ax, visible_times)
         zoom_fig.tight_layout()
     else:
         print("No CPU/GPU crossings found at the sampled sizes.")
+
+    # Cover all input sizes with adjacent ranges spanning two powers of two.
+    all_sizes = [size for points in series.values() for size, _ in points]
+    first_power = math.floor(math.log2(min(all_sizes)) / 2) * 2
+    last_power = math.ceil(math.log2(max(all_sizes)))
+    range_figures = []
+    for power in range(first_power, last_power, 2):
+        left, right = 2 ** power, 2 ** (power + 2)
+        visible_times = [timing for points in series.values() for size, timing in points
+                         if left <= size <= right]
+        if not visible_times:
+            continue
+        # Compare variants on the sizes they all have in this range, so a
+        # short series cannot win merely by omitting larger inputs.
+        range_points = {
+            variant: {size: timing for size, timing in points if left <= size <= right}
+            for variant, points in series.items() if variant != "dynamic"
+        }
+        range_points = {variant: points for variant, points in range_points.items() if points}
+        shared_sizes = set.intersection(*(set(points) for points in range_points.values())) if range_points else set()
+        if shared_sizes:
+            averages = {variant: sum(points[size] for size in shared_sizes) / len(shared_sizes)
+                        for variant, points in range_points.items()}
+            best = min(averages, key=averages.get)
+            print(f"2^{power}–2^{power + 2}: {best} "
+                  f"({averages[best]:.6g} ms average across {len(shared_sizes)} shared size(s))")
+        else:
+            print(f"2^{power}–2^{power + 2}: no sizes shared by all variants")
+        range_fig, range_ax = plot(f"Scan performance: 2^{power} to 2^{power + 2}")
+        range_ax.set_xlim(left, right)
+        zoom_y_axis(range_ax, visible_times)
+        range_fig.tight_layout()
+        range_figures.append((power, range_fig))
 
     if args.output:
         fig.savefig(args.output, dpi=150)
         if zoom_fig:
             zoom_path = args.output.with_name(args.output.stem + "_zoom" + args.output.suffix)
             zoom_fig.savefig(zoom_path, dpi=150)
+        for power, range_fig in range_figures:
+            range_path = args.output.with_name(
+                f"{args.output.stem}_2^{power}_to_2^{power + 2}{args.output.suffix}"
+            )
+            range_fig.savefig(range_path, dpi=150)
     else:
         plt.show()
 

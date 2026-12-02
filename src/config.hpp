@@ -1,5 +1,6 @@
 #pragma once
 #include <glm/ext/vector_float3.hpp>
+#include <glm/ext/vector_double3.hpp>
 
 constexpr int THREADS_PER_BLOCK = 256;
 constexpr bool FACE_TRANSITION = true;
@@ -8,12 +9,14 @@ constexpr bool CUBE_TRANSITION = false;
 constexpr float CAMERA_Z_NEAR = 0.1F;
 constexpr float CAMERA_Z_FAR = 1000.0F;
 constexpr float CAMERA_FOV_DEG = 60.0F;
+constexpr glm::dvec3 ELEM_SPHERES_CAMERA_TARGET{40.0, 10.0, 40.0};
+constexpr glm::dvec3 ELEM_SPHERES_CAMERA_POSITION{40.0, 155.0, -60.0};
 
 constexpr int SCREEN_WIDTH = 800;
 constexpr int SCREEN_HEIGHT = 600;
 
 constexpr float WORLD_TICK_RATE = 0.0F;
-constexpr float RENDER_TICK_RATE = 60.0F;
+constexpr float RENDER_TICK_RATE = 120.0F;
 constexpr float INPUT_TICK_RATE = 10.0F;
 constexpr double PLAYER_SPEED = 0.5;
 
