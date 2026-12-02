@@ -52,11 +52,19 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
     constexpr size_t ticks = 7; // Both orientations/partitions, odd final parity.
     const size_t count = (n + 2) * (m + 2) * (k + 2);
     const size_t buffer_bytes = count * sizeof(Cell);
-    const size_t required_bytes = FACE_LUT_SIZE + 2 * buffer_bytes;
+    size_t bitmap_bytes = 0;
+#ifdef MEEP_FEATURE_DIRTY
+    for (size_t phase = 0; phase < 2; ++phase) {
+        const size_t tiles = ((n + 2 - phase) / 2) * ((m + 2 - phase) / 2) * ((k + 2 - phase) / 2);
+        bitmap_bytes += (phase == 0 ? 2 : 1) * ((tiles + 31) / 32) * sizeof(uint32_t);
+    }
+#endif
+    const size_t required_bytes = FACE_LUT_SIZE + 2 * buffer_bytes + bitmap_bytes;
     size_t free_bytes = 0, total_bytes = 0;
     CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
     std::cout << n << 'x' << m << 'x' << k << ": LUT=" << FACE_LUT_SIZE
               << ", two buffers=" << 2 * buffer_bytes
+              << ", bitmaps=" << bitmap_bytes
               << ", total required=" << required_bytes
               << ", free=" << free_bytes << ", used=" << total_bytes - free_bytes
               << " bytes\n";
@@ -98,6 +106,9 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
         // Expose skipped output writes; source world stays entirely blank.
         CUDA_CHECK(cudaMemcpy(world.d_next, poisoned.data(), buffer_bytes,
                               cudaMemcpyHostToDevice));
+#ifdef MEEP_FEATURE_DIRTY
+        if ((tick & 1) == 0) world.updateActiveTiles(tick);
+#endif
         world.updateWorld(tick, lut);
         world.waitForTick();
         checkBuffer(world.d_next, expected, "Output after tick " + std::to_string(tick));

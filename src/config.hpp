@@ -12,8 +12,8 @@ constexpr float CAMERA_FOV_DEG = 60.0F;
 constexpr glm::dvec3 ELEM_SPHERES_CAMERA_TARGET{40.0, 10.0, 40.0};
 constexpr glm::dvec3 ELEM_SPHERES_CAMERA_POSITION{40.0, 155.0, -60.0};
 
-constexpr int SCREEN_WIDTH = 800;
-constexpr int SCREEN_HEIGHT = 600;
+constexpr int SCREEN_WIDTH = 1920;
+constexpr int SCREEN_HEIGHT = 1080;
 
 constexpr float WORLD_TICK_RATE = 0.0F;
 constexpr float RENDER_TICK_RATE = 120.0F;
@@ -33,5 +33,11 @@ constexpr glm::vec3 LIGHT_SOURCE_POS = glm::vec3(-4.0f, 10.0f, 4.0f);
 #error "MEEP_MOUSE_MODE must be 0 (X11), 1 (WSL), or 2 (Xpra)"
 #endif
 
+#if MEEP_MOUSE_MODE == 0 || MEEP_MOUSE_MODE == 2
 constexpr double MOUSE_SENSITIVITY = 0.002;
+#endif
+
+#if MEEP_MOUSE_MODE == 1
+constexpr double MOUSE_SENSITIVITY = 0.1;
+#endif
 

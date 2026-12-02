@@ -26,7 +26,19 @@ struct Cell {
   std::uint8_t state: 4;
 };
 
+#ifdef MEEP_FEATURE_DIRTY
+struct alignas(8) CubeTile {
+  Cell cells[8];
+
+  // Equality compares material IDs only; reserved state bits are ignored.
+  MEEP_HOST_DEVICE
+  bool operator==(const CubeTile& other) const noexcept;
+  MEEP_HOST_DEVICE
+  bool operator!=(const CubeTile& other) const noexcept;
+};
+#else
 struct CubeTile { Cell cells[8]; };
+#endif
 static_assert(sizeof(Cell) == 1);
 static_assert(sizeof(CubeTile) == 8 * sizeof(Cell));
 
@@ -34,6 +46,15 @@ struct DeviceWorldView {
   const Cell* curr;
   Cell* next;
   std::size_t n_pad, m_pad, k_pad;
+#ifdef MEEP_FEATURE_DIRTY
+  uint32_t* active;
+  uint32_t* phase0_dirty_next;
+  uint32_t* phase1_dirty_next;
+
+  // Read frozen activity; overlap gathering belongs to the activity kernel.
+  MEEP_HOST_DEVICE
+  bool checkTileDirty(size_t tile_id) const noexcept;
+#endif
 
   MEEP_HOST_DEVICE std::size_t visibleN() const noexcept { return n_pad - 2; }
   MEEP_HOST_DEVICE std::size_t visibleM() const noexcept { return m_pad - 2; }
@@ -75,6 +96,12 @@ struct WorldState {
   // Per-world view, refreshed whenever the GPU buffers change roles.
   DeviceWorldView device_view;
   cudaStream_t world_tick_stream;
+#ifdef MEEP_FEATURE_DIRTY
+  // Shared frozen activity for the current partition's x/z pair.
+  uint32_t* d_active;
+  uint32_t* d_phase0_dirty_next;
+  uint32_t* d_phase1_dirty_next;
+#endif
 
   static std::tuple<size_t, size_t, size_t> validateWorldFile(const char* f);
   WorldState(std::tuple<size_t, size_t, size_t> dims);
@@ -90,6 +117,10 @@ struct WorldState {
   size_t unPaddedIndex(size_t x, size_t y, size_t z) const;
   size_t paddedIndex(size_t x, size_t y, size_t z) const;
   DeviceWorldView deviceView() const;
+#ifdef MEEP_FEATURE_DIRTY
+  // Call on even ticks before updateWorld, including tick 0. No host wait.
+  void updateActiveTiles(std::size_t tick);
+#endif
   void updateWorld(std::size_t tick, LUT& lut);
   void waitForTick();
   void swapBuffers();

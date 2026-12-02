@@ -104,6 +104,10 @@ void worldTick(std::stop_token stop_token) {
 
     {
       std::lock_guard lock(world_mutex);
+#ifdef MEEP_FEATURE_DIRTY
+      if ((world_tick.counter & 1) == 0)
+        world->updateActiveTiles(world_tick.counter);
+#endif
       world->updateWorld(world_tick.counter, *lut);
       world->waitForTick();
       world->swapBuffers();
@@ -219,7 +223,7 @@ int main(int argc, char* argv[]){
 
     GameWindow& window = GameWindow::instance();
 #ifdef MEEP_ENABLE_GL_INTEROP
-    window.initSlider(world_tick_speed, 0, 10, "Ticks per second");
+    window.initSlider(world_tick_speed, 0, 100, "Ticks per second");
 #endif
 #ifndef MEEP_ENABLE_GL_INTEROP
     Renderer& renderer = Renderer::instance();

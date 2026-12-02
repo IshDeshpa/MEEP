@@ -1,6 +1,6 @@
 # MEEP architecture working model
 
-Current discussion: 2026-10-29. This is the project's living architecture note.
+Current discussion: 2026-11-10. This is the project's living architecture note.
 Revise the relevant sections as decisions change; replace superseded proposals
 rather than appending conversation history. Keep confirmed requirements,
 implemented behavior, proposals, and unresolved questions distinct.
@@ -20,7 +20,7 @@ separate from whether the resulting behavior looks good.
 
 The initial material set, world size, frame rate, and class requirements for
 CPU threading or renderer implementation remain open. Dirty
-scheduling is optional; the assistant recommends full-world updates initially.
+scheduling remains an optional optimization; full-world updates are the baseline.
 The status of probabilistic transitions should be confirmed separately.
 
 ## Current implementation and evidence
@@ -103,9 +103,136 @@ store the eight cells. Independence permits parallel execution but does not
 require separate threads or guarantee simultaneous instructions. One thread
 per face is another valid mapping, to compare later if needed.
 
-A dirty-bit proposal records whether either the x or z tick changed cells in a
-tile, then derives affected tiles for the next partition. Preserve that proposal
-as an optimization question rather than an alpha requirement.
+### Tile pruning: design choices
+
+Implemented in src/state/state.hpp/cu behind `MEEP_FEATURE_DIRTY` (opt-in via
+`FEATURES=...,DIRTY`; off by default). The full-grid, double-buffered kernel
+skips only stateTransition for sleeping tiles; every tile still loads and writes
+all eight Cells. Without the feature, the full-update baseline compiles no dirty
+bitmap code.
+No dirty-scheduling performance measurements have been made.
+
+Three uint32 bitmaps hold one bit per tile: a shared active map freezes
+activity for the current partition's x/z pair, while phase0_dirty_next and
+phase1_dirty_next record each partition's changes. Active storage is sized for
+the larger partition-0 grid. Both next maps start active so each partition gets
+its first complete visit.
+
+WorldState::updateActiveTiles launches a separate one-thread-per-tile gather
+kernel before updateWorld on every even tick, including tick 0. At the 1-to-0
+partition change, each phase-0 tile ORs its own phase0_dirty_next bit with up to
+eight overlapping phase1_dirty_next bits; the 0-to-1 change does the symmetric
+gather. Two offsets per axis form an explicit eight-ID list via tile-grid
+strides, scanned with an unrolled loop that returns on the first dirty bit.
+At the shell, missing neighbors clamp to their valid overlapping partner;
+duplicate bits do not change whether any neighbor is dirty.
+The result overwrites active and stays fixed through both orientations.
+checkTileDirty only reads that active bit; updateTile no longer gathers activity.
+
+The gather and update kernels run sequentially on `world_tick_stream`.
+There is no CPU synchronization between them, but the full gather completes
+before any tile update starts. Batching and overlapping kernels are deferred.
+Both change maps are read-only during gathering. In updateTile, change ballots
+overwrite the current partition's next map on x and OR into it on z. One lane
+owns each 32-tile word, blocks are multiples of 32, and out-of-range threads
+return; exited tail lanes contribute zero. No pre-clear, bitmap swap, or atomic
+write is needed. World-buffer roles still swap after every completed tick.
+The view carries all three padded dimensions to bound the other partition's
+potentially different tile grid. Allocation checks and cleanup include all
+three bitmaps.
+
+CubeTile equality compares material IDs only using a masked 64-bit XOR; state
+nibbles are ignored. Fixed-size memcpy avoids aliasing casts, and the mask is
+derived from Cell's bitfield layout. CUDA 12.6 sm_75 output uses register mask
+operations with no memcpy calls. This is code-generation evidence, not a timing
+comparison. State remains copied unchanged by movement in the current LUT API;
+future rule-relevant state changes need explicit wakeups.
+
+Validation on RTX 2070 / CUDA 12.6: run-world_dirty checks 32768 equality cases
+on CPU/GPU and 32 ticks in each of 20 world/rule cases against an independent
+full-update CPU reference. It checks actual change/activity maps, unused tail
+bits, boundary overlaps, sleeping carry-forward with poisoned destinations,
+state preservation, and world-buffer parity. Synthetic identity, gravity,
+reversible-swap, and cyclic rules isolate scheduling from material decisions.
+Both dirty-enabled and full-update builds pass; Compute Sanitizer memcheck
+reports zero errors/leaks and synccheck reports zero errors for the dirty build.
+The blank-world regression also passes. Scatter, compact dispatch, in-place
+updates, and the storage reductions discussed below remain alternatives.
+
+**Activity contract.** For deterministic tile-local rules, initialize both
+partitions active. Keep a fixed activity set through each partition's x/z pair;
+record `changed_x OR changed_z`, even if z undoes x. Keep changed tiles pending
+for their own next visit and wake overlapping tiles in the other partition.
+Sleep only after both orientations leave the tile unchanged; preserve pending
+work until consumed. Other-partition changes alone are insufficient to decide
+activity. Edits and rule-relevant aging events invalidate both partitions;
+random/time-dependent rules and nonlocal reads need additional wakeup policies.
+
+An interior partition-1 tile (i,j,k) overlaps partition-0 tiles
+(i+a,j+b,k+c), a,b,c in {0,1}; the reverse mapping uses {-1,0}. Each shifted
+2x2x2 tile takes one cell from each of eight old tiles (four in 2D). Clip to
+valid tile grids at the BLOCK shell; no wraparound. Whole-tile propagation is
+conservative; changed-cell propagation could narrow wakeups later.
+
+**Three world-update designs.**
+
+| Design | Sleeping-tile work | Tradeoff |
+| --- | --- | --- |
+| Full update, double buffered | Load, transition, write | Baseline; no activity scheduling |
+| Masked update, double buffered | Load, optionally age, write current state into next | Saves face packing/LUT work, retains whole-world traffic |
+| Active-only movement, in place | None in movement pass | Saves movement traffic; needs separate aging and renderer ownership |
+
+Double buffering requires carry-forward writes or proof that skipped destination
+cells are current; clearing would erase state. In-place updates require disjoint
+tile-local accesses, ordered ticks, and exclusive access against rendering.
+
+Aging remains outside alpha: fuse it into the masked pass or run it separately.
+Cadence and ordering remain open; movement must carry age. Only rule-relevant
+age changes need wakeups (expiry alone if intermediate ages do not affect rules).
+A full-world aging pass retains full-world traffic even with sparse movement.
+
+**Two GPU propagation designs.** Keep flags, pending maps, optional active IDs,
+and counts on the GPU. Use immutable input maps and separate output storage
+while consumers run; order producers and consumers in one CUDA stream. Kernel
+completion supplies the handoff without CPU readback/wait; a block barrier
+cannot synchronize the grid.
+
+- **Scatter to the next partition's map:** each changed source marks up to eight
+  overlapping destinations with device-scope `atomicOr`. Clear fresh contribution
+  storage before production, then combine with existing pending work and
+  wakeups. Never clear unconsumed pending bits. Warp/block aggregation can
+  reduce global atomics; cross-block shared destinations still need atomics.
+- **Write the current partition's own map, then gather:** each source records
+  its own change predicate. On the next partition's visit, each destination
+  gathers eight source flags and ORs them with its own pending bit and wakeups.
+  Gather can be a separate pass producing activity or fused into the next
+  update. Frozen input maps avoid atomic writes during gathering.
+
+Own-map ballot output: consecutive tile IDs, 1D blocks divisible by 32, and one
+lane storing each complete `uint32_t` word. All non-exited lanes reach
+__ballot_sync; sleeping tiles contribute zero and invalid tail threads exit. Unique word ownership allows plain
+stores without pre-clear. Overwrite change words on x, then OR in z ballots in
+the ordered z kernel. Preserve older activity inputs until consumed; pending
+work and change flags have different lifetimes even if storage is reused.
+
+Ordinary `word |= mask` races between writers to the same word, including
+writers of different bits. Different words in a cache line do not clobber each
+other. Native bitwise atomics handle shared words; prefer them over CAS retry
+loops for simple OR. Cache-line size is not the RMW correctness boundary.
+Optional store optimization: stage ballot words in shared memory, synchronize
+the block, and let one warp store consecutive words. Compare improved store
+packing against shared accesses/barrier cost. Shared atomic aggregation is a
+scatter alternative; neither it nor block staging is assumed faster.
+
+**Dispatch and validation.** Full-grid masking preserves direct thread-to-tile
+indexing. Alternatively compact flags into GPU tile IDs and a device count:
+launch a maximum grid with excess threads returning, or a fixed worker grid
+looping over the active list. Both use `tile_id = active_ids[list_index]` and
+need no CPU count readback. Sparse dispatch does not remove double-buffer
+carry-forward obligations. Hierarchical bitmap scanning is a later option.
+Compare total scheduling, propagation, aging, and world-update costs in settled,
+localized-active, and broadly-active scenes. Verify every tick against a full
+reference over multiple x/z pairs, partition changes, and buffer parities.
 
 ## Padded world storage
 
@@ -255,10 +382,13 @@ not a world store shared with the CPU.
 
 ## Kernel parameters and class ownership
 
-The CPU member `WorldState::updateWorld(tick)` owns launch preparation.
-It passes a fresh `deviceView()` by value, along with tiles_y/tiles_z,
-tile_count, partition phase, and face phase. DeviceWorldView contains current
-and next device pointers and the padded y/z dimensions used as strides.
+The CPU members `WorldState::updateWorld(tick, lut)` and, in `DIRTY` builds,
+`WorldState::updateActiveTiles(tick)` prepare their kernel launches.
+They pass the cached `device_view` by value, along with tiles_y/tiles_z,
+tile_count, partition phase, and (for the update) LUT view and face phase.
+DeviceWorldView contains current and next device pointers, padded x/y/z
+dimensions, and (in `DIRTY` builds) three bitmap pointers: shared active and
+both partition change maps. The y/z dimensions provide the storage strides.
 This copies metadata and pointer values, not world contents. Reacquire a view
 after buffer roles change; an existing view retains its captured pointers.
 
