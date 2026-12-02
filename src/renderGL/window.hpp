@@ -69,6 +69,8 @@ public:
       const std::bitset<256>& state,
       bool shift = false);
 
+  // Configure on the main thread before entering the event loop.
+  void setMouseMode(bool raw, bool center) { raw_mouse_motion = raw; center_mouse = center; }
   void join();
 
   std::pair<double, double> consumeMouseMove();
@@ -171,6 +173,9 @@ private:
   std::atomic<int> framebuffer_height{0};
 
   // Only the main thread accesses cursor bookkeeping.
+  bool raw_mouse_motion = true;
+  bool center_mouse = false;
+  bool recentring_mouse = false;
   bool captured = false;
   bool have_cursor = false;
 

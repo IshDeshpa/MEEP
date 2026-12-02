@@ -1,3 +1,5 @@
+> The CMake build, test, and runner commands are documented in [src/CMAKE.md](src/CMAKE.md). Older Makefile and X11 instructions below have not yet been migrated.
+
 # MEEP
 
 A group final project for a multithreaded programming class: a 3D voxel material
@@ -82,19 +84,13 @@ instance data through host memory. For WSL, `make FORCE_GLX=1` selects GLX;
 `FORCE_HOST_COPY=1` forces the host-copy path for testing. The selected transfer
 mode is printed at startup.
 
-Click the window to capture input; Escape releases it. Select the mouse input
-mode at build time with `MOUSE_MODE`: `0` is normal X11 (the default), `1` is
-the WSL absolute-pointer workaround, and `2` is the Xpra workaround. For example,
-`make -C src run MOUSE_MODE=1` or `make -C src run MOUSE_MODE=2`.
-The WSL mode converts absolute positions to signed pixel deltas, preserves
-fractional movement, resets position baselines on capture changes, and clamps
-pitch before a flip. The default sensitivity is `0.00001` for X11 and `0.002`
-for WSL and Xpra. Use `--mouse-sensitivity VALUE` to override the build's
-sensitivity without rebuilding; `0` disables mouse look.
-
-`make -C src test-mouse MOUSE_MODE=1` checks WSL input conversion and sensitivity
-without CUDA hardware or an X display; modes `0` and `2` check their sensitivity
-defaults. Changing the mode rebuilds affected objects automatically.
+Click the window to capture input; Escape releases it. GLFW handles mouse input.
+The default sensitivity is `0.0005` radians per input unit; pass
+`--mouse-sensitivity VALUE` to adjust it at runtime. `0` disables mouse look.
+Use `--no-raw-mouse` for remote desktops that inject synthetic mouse motion;
+it uses bounded cursor positions without recentering, so movement stops at the window edge.
+`--raw-mouse` enables raw motion when supported. The Xpra launcher defaults to
+`--no-raw-mouse`. `--center-mouse` is experimental and may cause spinning through Xpra.
 
 Run `make` without `-j` for serial builds in a small WSL instance. Editing
 `config.hpp` rebuilds most CUDA files, and bare `-j` launches unlimited compiler
@@ -138,7 +134,6 @@ adapted to the LUT API.
 `make run-render_mask_lifetime` checks triangle-mask storage across 1,024
 radius-5 water-sphere snapshots, eight full CUDA render passes, and an empty
 snapshot. It verifies mask pointers and visibility against a CPU reference.
-Like other application builds, add `MOUSE_MODE=1` for the WSL build configuration.
 
 ## CUDA experiment
 

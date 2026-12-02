@@ -26,20 +26,5 @@ constexpr glm::vec3 LIGHT_SOURCE_POS = glm::vec3(-4.0f, 10.0f, 4.0f);
 
 constexpr unsigned RENDER_DISTANCE = 100;
 
-// 0: X11 relative input; 1: WSL absolute-pointer workaround; 2: Xpra.
-#ifndef MEEP_MOUSE_MODE
-#define MEEP_MOUSE_MODE 0
-#endif
-
-#if MEEP_MOUSE_MODE < 0 || MEEP_MOUSE_MODE > 2
-#error "MEEP_MOUSE_MODE must be 0 (X11), 1 (WSL), or 2 (Xpra)"
-#endif
-
-#if MEEP_MOUSE_MODE == 0 || MEEP_MOUSE_MODE == 2
-constexpr double MOUSE_SENSITIVITY = 0.002;
-#endif
-
-#if MEEP_MOUSE_MODE == 1
-constexpr double MOUSE_SENSITIVITY = 0.1;
-#endif
-
+// Radians per GLFW cursor movement unit.
+constexpr double MOUSE_SENSITIVITY = 0.0005;

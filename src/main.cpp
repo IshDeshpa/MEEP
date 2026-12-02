@@ -123,27 +123,29 @@ int main(int argc, char* argv[]){
   const char* lut_path = DEFAULT_LUT_PATH;
   double mouse_sensitivity = MOUSE_SENSITIVITY;
   bool dimensions_given = false;
+  bool raw_mouse_motion = true;
+  bool center_mouse = false;
 
   for (int i = 1; i < argc; ++i) {
     std::string_view option = argv[i];
     if (option == "--help" || option == "-h") {
       std::cout << "Usage: " << argv[0]
-                << " [--lut FILE] [--mouse-sensitivity VALUE] ([-n N] [-m M] [-k K] | --world FILE)\n"
+                << " [--lut FILE] [--mouse-sensitivity VALUE] [--no-raw-mouse|--center-mouse|--raw-mouse] ([-n N] [-m M] [-k K] | --world FILE)\n"
                 << "Default world: blank AIR interior, 100x100x100.\n"
                 << "Dimensions apply to constructed worlds; --world uses the file dimensions.\n"
                 << "Default LUT: " << DEFAULT_LUT_PATH << '\n'
-#if MEEP_MOUSE_MODE == 1
-                << "Mouse input: WSL workaround (MEEP_MOUSE_MODE=1).\n"
-#elif MEEP_MOUSE_MODE == 2
-                << "Mouse input: Xpra workaround (MEEP_MOUSE_MODE=2).\n"
-#else
-                << "Mouse input: original behavior.\n"
-#endif
+                << "Mouse input: GLFW; --no-raw-mouse uses bounded motion, --center-mouse recenters it.\n"
                 << "Mouse sensitivity: radians per input unit (default " << MOUSE_SENSITIVITY
                 << "; --mouse-sensitivity overrides this; 0 disables mouse look).\n"
                 << "Aliases: -x for -n, -y for -m, -z for -k.\n"
                 << "Storage adds one BLOCK cell on each side (+2 per dimension).\n";
       return 0;
+    }
+
+    if (option == "--no-raw-mouse" || option == "--raw-mouse" || option == "--center-mouse") {
+      raw_mouse_motion = option == "--raw-mouse";
+      center_mouse = option == "--center-mouse";
+      continue;
     }
 
     if (option == "--mouse-sensitivity") {
@@ -222,6 +224,9 @@ int main(int argc, char* argv[]){
               << ", plus BLOCK shell)" << std::endl;
 
     GameWindow& window = GameWindow::instance();
+#ifdef MEEP_ENABLE_GL_INTEROP
+    window.setMouseMode(raw_mouse_motion, center_mouse);
+#endif
 #ifdef MEEP_ENABLE_GL_INTEROP
     window.initSlider(world_tick_speed, 0, 100, "Ticks per second");
 #endif

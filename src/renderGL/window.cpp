@@ -116,6 +116,25 @@ void GameWindow::cursorCallback(
   auto &self = from(w);
 
   if (self.captured) {
+    if (self.recentring_mouse) return;
+    if (self.center_mouse) {
+      int width, height;
+      glfwGetWindowSize(w, &width, &height);
+      if (width <= 0 || height <= 0) return;
+      const double center_x = width / 2;
+      const double center_y = height / 2;
+      {
+        std::lock_guard lock(self.input_mutex);
+        self.pending_move.first += x - center_x;
+        self.pending_move.second += y - center_y;
+      }
+      if (x != center_x || y != center_y) {
+        self.recentring_mouse = true;
+        glfwSetCursorPos(w, center_x, center_y);
+        self.recentring_mouse = false;
+      }
+      return;
+    }
     if (self.have_cursor) {
       std::lock_guard lock(self.input_mutex);
 
@@ -219,17 +238,29 @@ void GameWindow::framebufferCallback(
 bool GameWindow::grabInput() {
   have_cursor = false;
 
-  glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+  // Remote desktops can inject absolute pointer events that interact badly
+  // with disabled-cursor recentering. Keep normal coordinates in that mode.
+  glfwSetInputMode(window, GLFW_CURSOR,
+                   raw_mouse_motion ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_HIDDEN);
 
   if (glfwRawMouseMotionSupported()) {
     glfwSetInputMode(
-        window, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+        window, GLFW_RAW_MOUSE_MOTION, raw_mouse_motion ? GLFW_TRUE : GLFW_FALSE);
   }
 
   glfwGetCursorPos(window, &last_x, &last_y);
 
   have_cursor = true;
   captured = true;
+  if (center_mouse) {
+    int width, height;
+    glfwGetWindowSize(window, &width, &height);
+    if (width > 0 && height > 0) {
+      recentring_mouse = true;
+      glfwSetCursorPos(window, width / 2, height / 2);
+      recentring_mouse = false;
+    }
+  }
 
   return true;
 }
