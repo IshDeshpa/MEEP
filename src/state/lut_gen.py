@@ -1,35 +1,26 @@
-# cell orientation
-# 0 1
-# 2 3
-
-# 1. define elem IDs and reaction rules
-# 2. decode/encode four cell tiles
-# 3. eval reactions for each tile
-# 4. gen and export lut into bin file
-import sys
 import argparse
 import struct
 from enum import IntEnum
 
-# -----------
-# flag parsing
-# -----------
 
 def parseArgs():
-    parser = argparse.ArgumentParser(description="Generate the sim LUT")
+    parser = argparse.ArgumentParser(
+        description="Generate the sim LUT"
+    )
 
-    parser.add_argument( "output", nargs="?", default="la.bin", help="output binary filename")
+    parser.add_argument(
+        "output",
+        nargs="?",
+        default="la.bin",
+        help="output binary filename",
+    )
+
     parser.add_argument("--sym", action="store_true")
     parser.add_argument("--age", action="store_true")
     parser.add_argument("--prob", action="store_true")
 
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    return args
-
-# -----------
-# elem properties
-# -----------
 
 class Elem(IntEnum):
     AIR = 0
@@ -45,131 +36,134 @@ class Elem(IntEnum):
     EXPLOSION = 10
     SAND = 11
     BOMB = 12
-    # debug elem
     BLOCK = 13
     EMITTER = 14
     VOID = 15
 
+
 unused = set()
 
 properties = {
-    Elem.AIR:     {"density": 1, "movable": True},
-    Elem.WATER:   {"density": 2, "movable": True},
-    Elem.LAVA:    {"density": 5, "movable": True},
-    Elem.EARTH:   {"density": 6, "movable": True},
-    Elem.NATURE:  {"density": 6, "movable": True},
-    Elem.STEAM:   {"density": 0, "movable": True},
-    Elem.FIRE:    {"density": 0, "movable": True},
-    Elem.ACID:    {"density": 2, "movable": True},
-    Elem.ICE:     {"density": 2, "movable": True},
-    Elem.HOTAIR:  {"density": 0, "movable": True},
-    # explosion may need a special rule
+    Elem.AIR: {"density": 1, "movable": True},
+    Elem.WATER: {"density": 2, "movable": True},
+    Elem.LAVA: {"density": 5, "movable": True},
+    Elem.EARTH: {"density": 6, "movable": True},
+    Elem.NATURE: {"density": 6, "movable": True},
+    Elem.STEAM: {"density": 0, "movable": True},
+    Elem.FIRE: {"density": 0, "movable": True},
+    Elem.ACID: {"density": 2, "movable": True},
+    Elem.ICE: {"density": 2, "movable": True},
+    Elem.HOTAIR: {"density": 0, "movable": True},
     Elem.EXPLOSION: {"density": 0, "movable": True},
-    Elem.SAND:    {"density": 3, "movable": True},
-    Elem.BOMB:    {"density": 4, "movable": True},
-    Elem.BLOCK:   {"density": 0, "movable": False},
+    Elem.SAND: {"density": 3, "movable": True},
+    Elem.BOMB: {"density": 4, "movable": True},
+    Elem.BLOCK: {"density": 0, "movable": False},
     Elem.EMITTER: {"density": 0, "movable": False},
-    Elem.VOID:    {"density": 0, "movable": False},
+    Elem.VOID: {"density": 0, "movable": False},
 }
-reserved_properties = {"density": 0, "movable": False}
-debug = (Elem.BLOCK, Elem.VOID, Elem.EMITTER)
 
-# all non-debug elements should fall downwards in gravity, maybe later fire can fizzle upwards
-# TODO: figure out if reactions and movements should happen together? i think so but need to confirm
+reserved_properties = {
+    "density": 0,
+    "movable": False,
+}
 
-# note: block does nothing, emitter spawns stuff in its tile, void replaces all in its tile with air
-# rules[source][neighbour] = result
+debug = (
+    Elem.BLOCK,
+    Elem.VOID,
+    Elem.EMITTER,
+)
 
-# void reaction will occur in a separate handler in evaluating the whole tile.
 rules = {
     Elem.AIR: {
-        Elem.FIRE: Elem.HOTAIR, Elem.LAVA: Elem.HOTAIR
+        Elem.FIRE: Elem.HOTAIR,
+        Elem.LAVA: Elem.HOTAIR,
     },
     Elem.WATER: {
-        Elem.EARTH: Elem.AIR, Elem.SAND: Elem.AIR, Elem.ACID: Elem.AIR,
-        Elem.LAVA: Elem.STEAM, Elem.FIRE: Elem.STEAM,
-        Elem.HOTAIR: Elem.STEAM
+        Elem.EARTH: Elem.AIR,
+        Elem.SAND: Elem.AIR,
+        Elem.ACID: Elem.AIR,
+        Elem.LAVA: Elem.STEAM,
+        Elem.FIRE: Elem.STEAM,
+        Elem.HOTAIR: Elem.STEAM,
     },
     Elem.LAVA: {
-        Elem.WATER: Elem.EARTH, Elem.ICE: Elem.EARTH
+        Elem.WATER: Elem.EARTH,
+        Elem.ICE: Elem.EARTH,
     },
     Elem.EARTH: {
         Elem.ACID: Elem.AIR,
-        Elem.WATER: Elem.NATURE
+        Elem.WATER: Elem.NATURE,
     },
     Elem.NATURE: {
         Elem.ACID: Elem.AIR,
-        Elem.FIRE: Elem.FIRE, Elem.LAVA: Elem.FIRE
+        Elem.FIRE: Elem.FIRE,
+        Elem.LAVA: Elem.FIRE,
     },
     Elem.STEAM: {
-        Elem.ICE: Elem.WATER
+        Elem.ICE: Elem.WATER,
     },
     Elem.FIRE: {
-        Elem.WATER: Elem.AIR, Elem.ICE: Elem.AIR
+        Elem.WATER: Elem.AIR,
+        Elem.ICE: Elem.AIR,
     },
     Elem.ACID: {
-        Elem.EXPLOSION: Elem.AIR, Elem.BOMB: Elem.AIR, 
-        Elem.WATER: Elem.AIR, Elem.EARTH: Elem.AIR,
-        Elem.SAND: Elem.AIR, Elem.NATURE: Elem.AIR,
-        Elem.ICE: Elem.AIR, Elem.HOTAIR: Elem.AIR,
-        Elem.FIRE: Elem.STEAM, Elem.LAVA: Elem.STEAM
+        Elem.EXPLOSION: Elem.AIR,
+        Elem.BOMB: Elem.AIR,
+        Elem.WATER: Elem.AIR,
+        Elem.EARTH: Elem.AIR,
+        Elem.SAND: Elem.AIR,
+        Elem.NATURE: Elem.AIR,
+        Elem.ICE: Elem.AIR,
+        Elem.HOTAIR: Elem.AIR,
+        Elem.FIRE: Elem.STEAM,
+        Elem.LAVA: Elem.STEAM,
     },
     Elem.ICE: {
-        Elem.ACID: Elem.AIR, Elem.LAVA: Elem.AIR,
-        Elem.FIRE: Elem.WATER, Elem.HOTAIR: Elem.WATER
+        Elem.ACID: Elem.AIR,
+        Elem.LAVA: Elem.AIR,
+        Elem.FIRE: Elem.WATER,
+        Elem.HOTAIR: Elem.WATER,
     },
     Elem.HOTAIR: {
-        Elem.WATER: Elem.AIR, Elem.ICE: Elem.AIR
+        Elem.WATER: Elem.AIR,
+        Elem.ICE: Elem.AIR,
     },
     Elem.EXPLOSION: {},
     Elem.SAND: {
-        Elem.ACID: Elem.AIR, 
-        Elem.WATER: Elem.EARTH
+        Elem.ACID: Elem.AIR,
+        Elem.WATER: Elem.EARTH,
     },
     Elem.BOMB: {
-        Elem.FIRE: Elem.EXPLOSION, Elem.LAVA: Elem.EXPLOSION, 
-        Elem.EXPLOSION: Elem.EXPLOSION, Elem.ACID: Elem.EXPLOSION
+        Elem.FIRE: Elem.EXPLOSION,
+        Elem.LAVA: Elem.EXPLOSION,
+        Elem.EXPLOSION: Elem.EXPLOSION,
+        Elem.ACID: Elem.EXPLOSION,
     },
     Elem.BLOCK: {},
     Elem.EMITTER: {},
-    Elem.VOID: {}
+    Elem.VOID: {},
 }
 
-# -----------
-# age rules
-# -----------
-
 RESET_AGE = -1
-
 CELLS_PER_FACE = 4
 
-# Origins 0–3 identify input cells; 4 means reset age.
 RESET_ORIGIN_CODE = CELLS_PER_FACE
-ORIGIN_BITS = RESET_ORIGIN_CODE.bit_length()  # 3 bits
+ORIGIN_BITS = RESET_ORIGIN_CODE.bit_length()
 ORIGIN_MASK = (1 << ORIGIN_BITS) - 1
 
 ELEMENT_ID_BITS = 4
 FACE_ELEMENT_BITS = CELLS_PER_FACE * ELEMENT_ID_BITS
 FACE_ELEMENT_MASK = (1 << FACE_ELEMENT_BITS) - 1
 
-# Cell lifecycles (lifetimes) live only in LIFECYCLE_RULES in state/lut.cu.
-
-# -----------
-# probability 
-# -----------
-
-# these are chances for choosing A while the remaining prob would choose B
 PROBABILITY_BITS = 2
-
-
 PROBABILITY_SCALE = 64
-PROBABILITY_THRESHOLDS = (1, 4, 16, 32) 
+PROBABILITY_THRESHOLDS = (1, 4, 16, 32)
 
-assert len(PROBABILITY_THRESHOLDS) == (1 << PROBABILITY_BITS)
+assert (
+    len(PROBABILITY_THRESHOLDS)
+    == (1 << PROBABILITY_BITS)
+)
 
-# -----------
-# logic for creating the luts
-# -----------
 
 def toElem(value):
     try:
@@ -181,56 +175,92 @@ def toElem(value):
 
         return value
 
+
 def react(elem, neighbour):
-    element_rules = rules.get(elem, {})
-    return element_rules.get(neighbour, elem) # the result from looking at the element's dictionary of rules
+    return rules.get(elem, {}).get(neighbour, elem)
+
 
 def decodeTile(tile):
     return [
         toElem((tile >> 12) & 0xF),
         toElem((tile >> 8) & 0xF),
         toElem((tile >> 4) & 0xF),
-        toElem(tile & 0xF)
+        toElem(tile & 0xF),
     ]
 
+
 def encodeTile(elems):
-    return (elems[0] << 12) | (elems[1] << 8) | (elems[2] << 4) | elems[3]
+    return (
+        (elems[0] << 12)
+        | (elems[1] << 8)
+        | (elems[2] << 4)
+        | elems[3]
+    )
+
 
 def chooseEmission(elems):
     counts = {}
+
     for elem in elems:
         if elem == Elem.AIR or elem in debug:
             continue
+
         counts[elem] = counts.get(elem, 0) + 1
+
     if not counts:
         return None
+
     highest = max(counts.values())
-    candidates = [elem for elem, count in counts.items() if count == highest]
-    return min(candidates)  # choose the first one in case of a tie
+
+    candidates = [
+        elem
+        for elem, count in counts.items()
+        if count == highest
+    ]
+
+    return min(candidates)
 
 
 def applyGravity(elems, origins=None, moved=None):
     outputs = elems.copy()
-    moved = [False] * len(elems) if moved is None else moved.copy()
+
+    moved = (
+        [False] * len(elems)
+        if moved is None
+        else moved.copy()
+    )
 
     for top, bottom in ((0, 2), (1, 3)):
         if moved[top] or moved[bottom]:
             continue
 
-        # Explosion movement is handled by explosionScatter().
-        if Elem.EXPLOSION in (outputs[top], outputs[bottom]):
-            continue
-
-        # Keep the existing FIRE/AIR restriction.
-        if (
-            (outputs[top] == Elem.AIR and outputs[bottom] == Elem.FIRE)
-            or
-            (outputs[top] == Elem.FIRE and outputs[bottom] == Elem.AIR)
+        if Elem.EXPLOSION in (
+            outputs[top],
+            outputs[bottom],
         ):
             continue
 
-        top_p = properties.get(outputs[top], reserved_properties)
-        bot_p = properties.get(outputs[bottom], reserved_properties)
+        if (
+            (
+                outputs[top] == Elem.AIR
+                and outputs[bottom] == Elem.FIRE
+            )
+            or (
+                outputs[top] == Elem.FIRE
+                and outputs[bottom] == Elem.AIR
+            )
+        ):
+            continue
+
+        top_p = properties.get(
+            outputs[top],
+            reserved_properties,
+        )
+
+        bot_p = properties.get(
+            outputs[bottom],
+            reserved_properties,
+        )
 
         if (
             top_p["movable"]
@@ -238,12 +268,14 @@ def applyGravity(elems, origins=None, moved=None):
             and top_p["density"] > bot_p["density"]
         ):
             outputs[top], outputs[bottom] = (
-                outputs[bottom], outputs[top]
+                outputs[bottom],
+                outputs[top],
             )
 
             if origins is not None:
                 origins[top], origins[bottom] = (
-                    origins[bottom], origins[top]
+                    origins[bottom],
+                    origins[top],
                 )
 
             moved[top] = True
@@ -251,57 +283,75 @@ def applyGravity(elems, origins=None, moved=None):
 
     return outputs, moved
 
+
 def diagonalFlow(elems, moved, origins=None):
     outputs = elems.copy()
     hasMoved = moved.copy()
 
-    liquids = (Elem.WATER, Elem.LAVA, Elem.ACID, Elem.SAND)
-    gases = (Elem.HOTAIR, Elem.STEAM)
+    liquids = (
+        Elem.WATER,
+        Elem.LAVA,
+        Elem.ACID,
+        Elem.SAND,
+    )
 
-    # each entry is a set of the source pos, the vertical neighbour, then diagonal one then the type (liquid/gas)
+    gases = (
+        Elem.HOTAIR,
+        Elem.STEAM,
+    )
 
     directions = (
-        (0,2,3, liquids), # top left --> bottom right
-        (1,3,2, liquids), # top right --> bottom left
-        (2,0,1, gases), # bottom left --> top right
-        (3,1,0, gases), # bottom right --> top left
+        (0, 2, 3, liquids),
+        (1, 3, 2, liquids),
+        (2, 0, 1, gases),
+        (3, 1, 0, gases),
     )
 
     for source, straight, diagonal, material in directions:
         if hasMoved[source] or hasMoved[diagonal]:
             continue
+
         if outputs[source] not in material:
             continue
 
-        # prioritize straight for now
         if outputs[straight] == Elem.AIR:
             continue
-        # no diagonal space
+
         if outputs[source] in liquids:
             if outputs[diagonal] not in (
-                Elem.AIR, Elem.HOTAIR, Elem.STEAM
+                Elem.AIR,
+                Elem.HOTAIR,
+                Elem.STEAM,
             ):
                 continue
         elif outputs[diagonal] != Elem.AIR:
             continue
 
         outputs[source], outputs[diagonal] = (
-            outputs[diagonal], outputs[source]
+            outputs[diagonal],
+            outputs[source],
         )
 
         if origins is not None:
-            origins[source], origins[diagonal] = (origins[diagonal], origins[source])   
+            origins[source], origins[diagonal] = (
+                origins[diagonal],
+                origins[source],
+            )
 
         hasMoved[source] = True
         hasMoved[diagonal] = True
 
     return outputs, hasMoved
 
+
 def horizontalFlow(elems, origins=None):
     outputs = elems.copy()
     moved = [False] * len(elems)
 
-    gases = (Elem.HOTAIR, Elem.STEAM)
+    gases = (
+        Elem.HOTAIR,
+        Elem.STEAM,
+    )
 
     for left, right in ((0, 1), (2, 3)):
         gas_on_left = (
@@ -318,13 +368,14 @@ def horizontalFlow(elems, origins=None):
             continue
 
         outputs[left], outputs[right] = (
-            outputs[right], outputs[left]
+            outputs[right],
+            outputs[left],
         )
 
-        # Age follows the moved cells.
         if origins is not None:
             origins[left], origins[right] = (
-                origins[right], origins[left]
+                origins[right],
+                origins[left],
             )
 
         moved[left] = True
@@ -332,10 +383,15 @@ def horizontalFlow(elems, origins=None):
 
     return outputs, moved
 
+
 def liquidSpread(elems, moved, origins=None):
     outputs = elems.copy()
     has_moved = moved.copy()
-    liquids = (Elem.WATER, Elem.ACID)
+
+    liquids = (
+        Elem.WATER,
+        Elem.ACID,
+    )
 
     for left, right in ((0, 1), (2, 3)):
         if has_moved[left] or has_moved[right]:
@@ -354,25 +410,28 @@ def liquidSpread(elems, moved, origins=None):
         else:
             continue
 
-        # If the cell below is visible, prioritize falling.
         if source < 2:
             support = properties.get(
-                outputs[source + 2], reserved_properties
+                outputs[source + 2],
+                reserved_properties,
             )
 
             if (
                 support["movable"]
-                and properties[outputs[source]]["density"] > support["density"]
+                and properties[outputs[source]]["density"]
+                > support["density"]
             ):
                 continue
 
         outputs[source], outputs[destination] = (
-            outputs[destination], outputs[source]
+            outputs[destination],
+            outputs[source],
         )
 
         if origins is not None:
             origins[source], origins[destination] = (
-                origins[destination], origins[source]
+                origins[destination],
+                origins[source],
             )
 
         has_moved[source] = True
@@ -380,42 +439,58 @@ def liquidSpread(elems, moved, origins=None):
 
     return outputs, has_moved
 
+
 def fireRise(elems, moved, origins=None):
     outputs = elems.copy()
     has_moved = moved.copy()
 
-        # Try diagonally upward, then straight upward.
-    for top, bottom in ((1, 2), (0, 3), (0, 2), (1, 3),):
+    for top, bottom in (
+        (1, 2),
+        (0, 3),
+        (0, 2),
+        (1, 3),
+    ):
         if has_moved[top] or has_moved[bottom]:
             continue
 
         if outputs[bottom] != Elem.FIRE:
             continue
 
-        if outputs[top] not in (Elem.AIR, Elem.HOTAIR):
+        if outputs[top] not in (
+            Elem.AIR,
+            Elem.HOTAIR,
+        ):
             continue
 
-        # Prevent diagonal movement across two blocked corners.
         if (top ^ bottom) == 3:
-            passable = (Elem.AIR, Elem.HOTAIR, Elem.FIRE)
-            if (outputs[bottom ^ 1] not in passable
-                and outputs[bottom ^ 2] not in passable):
+            passable = (
+                Elem.AIR,
+                Elem.HOTAIR,
+                Elem.FIRE,
+            )
+
+            if (
+                outputs[bottom ^ 1] not in passable
+                and outputs[bottom ^ 2] not in passable
+            ):
                 continue
 
         outputs[top], outputs[bottom] = (
-            outputs[bottom], outputs[top]
+            outputs[bottom],
+            outputs[top],
         )
 
-        # Preserve the age of both swapped cells.
         if origins is not None:
             origins[top], origins[bottom] = (
-                origins[bottom], origins[top]
+                origins[bottom],
+                origins[top],
             )
 
         has_moved[top] = True
         has_moved[bottom] = True
 
     return outputs, has_moved
+
 
 def explosionScatter(elems, moved, origins=None):
     outputs = elems.copy()
@@ -428,11 +503,13 @@ def explosionScatter(elems, moved, origins=None):
         Elem.FIRE,
     )
 
-    # Diagonal first, horizontal next, vertical fallback.
     pairs = (
-        (0, 3), (1, 2),
-        (0, 1), (2, 3),
-        (0, 2), (1, 3),
+        (0, 3),
+        (1, 2),
+        (0, 1),
+        (2, 3),
+        (0, 2),
+        (1, 3),
     )
 
     for a, b in pairs:
@@ -444,17 +521,14 @@ def explosionScatter(elems, moved, origins=None):
             and outputs[b] in passable
         ):
             source, destination = a, b
-
         elif (
             outputs[b] == Elem.EXPLOSION
             and outputs[a] in passable
         ):
             source, destination = b, a
-
         else:
             continue
 
-        # Avoid moving diagonally across two blocked side cells.
         if (source ^ destination) == 3:
             if (
                 outputs[source ^ 1] not in passable
@@ -463,12 +537,14 @@ def explosionScatter(elems, moved, origins=None):
                 continue
 
         outputs[source], outputs[destination] = (
-            outputs[destination], outputs[source]
+            outputs[destination],
+            outputs[source],
         )
 
         if origins is not None:
             origins[source], origins[destination] = (
-                origins[destination], origins[source]
+                origins[destination],
+                origins[source],
             )
 
         has_moved[source] = True
@@ -477,20 +553,71 @@ def explosionScatter(elems, moved, origins=None):
     return outputs, has_moved
 
 
-# adjacency defintion
-# 0 1
-# 2 3
+def solidFlutter(elems, moved, origins=None):
+    outputs = elems.copy()
+    has_moved = moved.copy()
 
-# 0's neighbours: 1, 2
-# 1's neighbours: 0, 3
-# 2's neighbours: 0, 3
-# 3's neighbours: 1, 2
+    granular = (
+        Elem.SAND,
+        Elem.EARTH,
+    )
+
+    gases = (
+        Elem.AIR,
+        Elem.HOTAIR,
+        Elem.STEAM,
+    )
+
+    # Restrict flutter to airborne solids with visible support.
+    for source, destination, below in (
+        (0, 1, 2),
+        (1, 0, 3),
+    ):
+        if has_moved[source] or has_moved[destination]:
+            continue
+
+        if outputs[source] not in granular:
+            continue
+
+        if outputs[destination] not in gases:
+            continue
+
+        support = properties.get(
+            outputs[below],
+            reserved_properties,
+        )
+
+        if not support["movable"]:
+            continue
+
+        if (
+            properties[outputs[source]]["density"]
+            <= support["density"]
+        ):
+            continue
+
+        outputs[source], outputs[destination] = (
+            outputs[destination],
+            outputs[source],
+        )
+
+        if origins is not None:
+            origins[source], origins[destination] = (
+                origins[destination],
+                origins[source],
+            )
+
+        has_moved[source] = True
+        has_moved[destination] = True
+
+    return outputs, has_moved
+
 
 neighbours = (
-    (1,2), 
-    (0,3), 
-    (0,3), 
-    (1,2)
+    (1, 2),
+    (0, 3),
+    (0, 3),
+    (1, 2),
 )
 
 SLOW_REACTION_PAIRS = {
@@ -503,8 +630,18 @@ SLOW_REACTION_PAIRS = {
 }
 
 
-def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=True, 
-             flame_tips=False, flame_rise=False, explosion_scatter=False, slow_reactions=True):
+def evalTile(
+    tile,
+    with_age=False,
+    drift=False,
+    movement=True,
+    nature_growth=True,
+    flame_tips=False,
+    flame_rise=False,
+    explosion_scatter=False,
+    slow_reactions=True,
+    solid_flutter=False,
+):
     original = decodeTile(tile)
 
     origins = list(range(len(original)))
@@ -512,20 +649,50 @@ def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=Tru
     moved = [False] * len(original)
 
     if drift:
-        current, moved = horizontalFlow(current, origins)
+        current, moved = horizontalFlow(
+            current,
+            origins,
+        )
 
     if movement:
-        current, moved = applyGravity(current, origins, moved)
-        current, moved = diagonalFlow(current, moved, origins)
-        current, moved = liquidSpread(current, moved, origins)
+        current, moved = applyGravity(
+            current,
+            origins,
+            moved,
+        )
+
+        current, moved = diagonalFlow(
+            current,
+            moved,
+            origins,
+        )
+
+        current, moved = liquidSpread(
+            current,
+            moved,
+            origins,
+        )
+
+    if solid_flutter:
+        current, moved = solidFlutter(
+            current,
+            moved,
+            origins,
+        )
 
     if explosion_scatter:
         current, moved = explosionScatter(
-            current, moved, origins
+            current,
+            moved,
+            origins,
         )
 
     if flame_rise:
-        current, moved = fireRise(current, moved, origins)
+        current, moved = fireRise(
+            current,
+            moved,
+            origins,
+        )
 
     g_original = current
 
@@ -534,7 +701,6 @@ def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=Tru
 
     fuel_present = Elem.NATURE in g_original
 
-    # Reactions: moved cells cannot participate.
     for i in range(len(output)):
         if used[i]:
             continue
@@ -543,28 +709,53 @@ def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=Tru
             if used[j]:
                 continue
 
-            # Skip the entire reaction, preserving both cells and ages.
-            if not nature_growth and ((g_original[i] == Elem.WATER and g_original[j] == Elem.EARTH) or (g_original[i] == Elem.EARTH and g_original[j] == Elem.WATER)):
+            pair = frozenset((
+                g_original[i],
+                g_original[j],
+            ))
+
+            if (
+                not nature_growth
+                and pair == frozenset((
+                    Elem.WATER,
+                    Elem.EARTH,
+                ))
+            ):
                 continue
 
-            if not slow_reactions and frozenset((g_original[i], g_original[j])) in SLOW_REACTION_PAIRS:
+            if (
+                not slow_reactions
+                and pair in SLOW_REACTION_PAIRS
+            ):
                 continue
-            
-            result_i = react(g_original[i], g_original[j])
-            result_j = react(g_original[j], g_original[i])
+
+            result_i = react(
+                g_original[i],
+                g_original[j],
+            )
+
+            result_j = react(
+                g_original[j],
+                g_original[i],
+            )
 
             if flame_tips and fuel_present:
-            # Only create a tip directly ABOVE an existing flame.
                 if i < 2 and j == i + 2:
                     if (
-                        g_original[i] in (Elem.AIR, Elem.HOTAIR)
+                        g_original[i] in (
+                            Elem.AIR,
+                            Elem.HOTAIR,
+                        )
                         and g_original[j] == Elem.FIRE
                     ):
                         result_i = Elem.FIRE
 
                 elif j < 2 and i == j + 2:
                     if (
-                        g_original[j] in (Elem.AIR, Elem.HOTAIR)
+                        g_original[j] in (
+                            Elem.AIR,
+                            Elem.HOTAIR,
+                        )
                         and g_original[i] == Elem.FIRE
                     ):
                         result_j = Elem.FIRE
@@ -576,9 +767,9 @@ def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=Tru
                 output[i] = result_i
                 output[j] = result_j
 
-                # Only cells that become new elements reset age.
                 if changed_i:
                     origins[i] = RESET_AGE
+
                 if changed_j:
                     origins[j] = RESET_AGE
 
@@ -586,7 +777,6 @@ def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=Tru
                 used[j] = True
                 break
 
-    # Newly emitted cells start at age zero.
     if Elem.EMITTER in g_original:
         emission = chooseEmission(g_original)
 
@@ -596,7 +786,6 @@ def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=Tru
                     output[k] = emission
                     origins[k] = RESET_AGE
 
-    # Void takes precedence over reactions and emission.
     if Elem.VOID in g_original:
         for k in range(len(output)):
             if g_original[k] not in debug:
@@ -610,40 +799,50 @@ def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=Tru
     if with_age:
         return encoded, origins
 
-    # Existing generators still receive the same integer format.
     return encoded
 
-# -----------
-# symmetry optimization for lut
-# -----------
 
 def mirrorTile(tile):
     elems = decodeTile(tile)
-    return encodeTile([elems[1], elems[0], elems[3], elems[2]])
 
-# chooses which xXXXX to use for lookup
+    return encodeTile([
+        elems[1],
+        elems[0],
+        elems[3],
+        elems[2],
+    ])
+
+
 def canonTile(tile):
     mirrored = mirrorTile(tile)
+
     if mirrored < tile:
         return mirrored, True
+
     return tile, False
 
+
 def canShareMirror(tile):
-    return ( evalTile(mirrorTile(tile)) == mirrorTile(evalTile(tile)) )
+    return (
+        evalTile(mirrorTile(tile))
+        == mirrorTile(evalTile(tile))
+    )
 
-
-# -----------
-# age stuff, anything to do with 'origins' has to do with age 
-# -----------
 
 def packOrigins(origins):
     packed = 0
 
     for position, origin in enumerate(origins):
-        code = RESET_ORIGIN_CODE if origin == RESET_AGE else origin
+        code = (
+            RESET_ORIGIN_CODE
+            if origin == RESET_AGE
+            else origin
+        )
 
         if not 0 <= code <= RESET_ORIGIN_CODE:
-            raise ValueError(f"Invalid origin: {origin}")
+            raise ValueError(
+                f"Invalid origin: {origin}"
+            )
 
         packed |= code << (position * ORIGIN_BITS)
 
@@ -654,32 +853,46 @@ def unpackOrigins(packed):
     origins = []
 
     for position in range(CELLS_PER_FACE):
-        code = (packed >> (position * ORIGIN_BITS)) & ORIGIN_MASK
+        code = (
+            packed >> (position * ORIGIN_BITS)
+        ) & ORIGIN_MASK
 
         if code > RESET_ORIGIN_CODE:
-            raise ValueError(f"Invalid origin code: {code}")
+            raise ValueError(
+                f"Invalid origin code: {code}"
+            )
 
         origins.append(
-            RESET_AGE if code == RESET_ORIGIN_CODE else code
+            RESET_AGE
+            if code == RESET_ORIGIN_CODE
+            else code
         )
 
     return origins
 
-def packAgeEntry(output, origins): 
-    return output | (packOrigins(origins) << FACE_ELEMENT_BITS)
+
+def packAgeEntry(output, origins):
+    return (
+        output
+        | (packOrigins(origins) << FACE_ELEMENT_BITS)
+    )
+
 
 def unpackAgeEntry(entry):
     output = entry & FACE_ELEMENT_MASK
-    origins = unpackOrigins(entry >> FACE_ELEMENT_BITS)
+
+    origins = unpackOrigins(
+        entry >> FACE_ELEMENT_BITS
+    )
 
     return output, origins
+
 
 MIRROR_POSITIONS = (1, 0, 3, 2)
 
 
 def mirrorAgeEntry(entry):
     output, origins = unpackAgeEntry(entry)
-
     mirrored_origins = []
 
     for position in MIRROR_POSITIONS:
@@ -688,7 +901,9 @@ def mirrorAgeEntry(entry):
         if origin == RESET_AGE:
             mirrored_origins.append(RESET_AGE)
         else:
-            mirrored_origins.append(MIRROR_POSITIONS[origin])
+            mirrored_origins.append(
+                MIRROR_POSITIONS[origin]
+            )
 
     return packAgeEntry(
         mirrorTile(output),
@@ -696,128 +911,202 @@ def mirrorAgeEntry(entry):
     )
 
 
-# -----------
-# stuff for creating the file and helpers for testing
-# -----------
-
-# helper to test reaction pairs
 def printReaction(a, b):
     result_a = react(a, b)
     result_b = react(b, a)
 
-    print(f"{a.name} + {b.name} -> "
-          f"{result_a.name} + {result_b.name}")
+    print(
+        f"{a.name} + {b.name} -> "
+        f"{result_a.name} + {result_b.name}"
+    )
+
 
 def chooseOutcome(probability_code, roll):
-    if not 0 <= probability_code < len(PROBABILITY_THRESHOLDS):
+    if not (
+        0 <= probability_code
+        < len(PROBABILITY_THRESHOLDS)
+    ):
         raise ValueError("Invalid probability code")
 
     if not 0 <= roll < PROBABILITY_SCALE:
-        raise ValueError("Roll must be from 0 through 7")
+        raise ValueError(
+            f"Roll must be from 0 through "
+            f"{PROBABILITY_SCALE - 1}"
+        )
 
-    threshold = PROBABILITY_THRESHOLDS[probability_code]
+    threshold = PROBABILITY_THRESHOLDS[
+        probability_code
+    ]
 
     return 0 if roll < threshold else 1
 
+
 def printTile(tile):
     elems = decodeTile(tile)
-    print(f"{int(elems[0])} {int(elems[1])}")
-    print(f"{int(elems[2])} {int(elems[3])}")
+
+    print(
+        f"{int(elems[0])} {int(elems[1])}"
+    )
+
+    print(
+        f"{int(elems[2])} {int(elems[3])}"
+    )
+
 
 def generateLUT(with_age=False):
     outputs = []
 
     for tile in range(0x10000):
         if with_age:
-            output, origins = evalTile(tile, with_age=True)
-            outputs.append(packAgeEntry(output, origins))
+            output, origins = evalTile(
+                tile,
+                with_age=True,
+            )
+
+            outputs.append(
+                packAgeEntry(output, origins)
+            )
         else:
             outputs.append(evalTile(tile))
 
     return outputs
 
-def writeLUT(outputs, filename, entry_bytes=2):
+
+def writeLUT(
+    outputs,
+    filename,
+    entry_bytes=2,
+):
     with open(filename, "wb") as file:
         for output in outputs:
-            file.write(output.to_bytes(entry_bytes, byteorder="little"))
+            file.write(
+                output.to_bytes(
+                    entry_bytes,
+                    byteorder="little",
+                )
+            )
 
 
-def readLUT(filename, expected_entries, entry_bytes=2):
+def readLUT(
+    filename,
+    expected_entries,
+    entry_bytes=2,
+):
     with open(filename, "rb") as file:
         data = file.read()
 
-    expected_bytes = expected_entries * entry_bytes
+    expected_bytes = (
+        expected_entries * entry_bytes
+    )
 
     if len(data) != expected_bytes:
         raise ValueError(
-            f"Expected {expected_bytes} bytes, got {len(data)}"
+            f"Expected {expected_bytes} bytes, "
+            f"got {len(data)}"
         )
 
     return [
-        int.from_bytes(data[i:i + entry_bytes], byteorder="little")
-        for i in range(0, len(data), entry_bytes)
+        int.from_bytes(
+            data[i:i + entry_bytes],
+            byteorder="little",
+        )
+        for i in range(
+            0,
+            len(data),
+            entry_bytes,
+        )
     ]
 
-# -----------
-# makes the symmetrical lut
-# -----------
 
 ELEMENT_COUNT = len(Elem)
 COLUMN_COUNT = ELEMENT_COUNT ** 2
-SYMMETRY_ENTRY_COUNT = COLUMN_COUNT * (COLUMN_COUNT + 1) // 2
 
-# creates a compact index for the symmetry lut, explanation below:
-# stores an unordered column pair once (unordered bc l/r symmetry so that (0,1) = (1,0), where left number (x) <= right number (y))
-# index based on skipping earlier groups of 0, 1, 2, ... up to y then add x  
+SYMMETRY_ENTRY_COUNT = (
+    COLUMN_COUNT * (COLUMN_COUNT + 1) // 2
+)
+
+
 def symmetryIndex(tile):
     rep, was_mirrored = canonTile(tile)
-    a,b,c,d = decodeTile(rep)
-    # a b
-    # c d
-    left = a * ELEMENT_COUNT + c 
+
+    a, b, c, d = decodeTile(rep)
+
+    left = a * ELEMENT_COUNT + c
     right = b * ELEMENT_COUNT + d
 
-    index = (right * (right+1))//2 + left
+    index = (
+        right * (right + 1) // 2
+        + left
+    )
+
     return index, was_mirrored
 
 
-def generateSymLUT(outputs, with_age=False):
-    mirror_entry = mirrorAgeEntry if with_age else mirrorTile
+def generateSymLUT(
+    outputs,
+    with_age=False,
+):
+    mirror_entry = (
+        mirrorAgeEntry
+        if with_age
+        else mirrorTile
+    )
+
     compact = [None] * SYMMETRY_ENTRY_COUNT
 
     for tile, output in enumerate(outputs):
         index, was_mirrored = symmetryIndex(tile)
+
         if was_mirrored:
             output = mirror_entry(output)
+
         if compact[index] is None:
             compact[index] = output
         elif compact[index] != output:
-            raise ValueError (f"Symmetry mismatch for tile 0x{tile:04X}")
+            raise ValueError(
+                f"Symmetry mismatch for tile "
+                f"0x{tile:04X}"
+            )
 
-    assert all(output is not None for output in compact)
+    assert all(
+        output is not None
+        for output in compact
+    )
+
     return compact
-    
-def verifySymmetryLUT(outputs, compact, with_age=False):
-    mirror_entry = mirrorAgeEntry if with_age else mirrorTile
+
+
+def verifySymmetryLUT(
+    outputs,
+    compact,
+    with_age=False,
+):
+    mirror_entry = (
+        mirrorAgeEntry
+        if with_age
+        else mirrorTile
+    )
+
     for tile, expected in enumerate(outputs):
         index, was_mirrored = symmetryIndex(tile)
 
         actual = compact[index]
 
-        # Restore the original input's orientation.
         if was_mirrored:
             actual = mirror_entry(actual)
 
         assert actual == expected, (
-            f"Reconstruction failed for tile 0x{tile:04X}: "
-            f"expected 0x{expected:04X}, got 0x{actual:04X}"
+            f"Reconstruction failed for tile "
+            f"0x{tile:04X}: "
+            f"expected 0x{expected:04X}, "
+            f"got 0x{actual:04X}"
         )
 
-    print(f"All {len(outputs)} symmetry reconstruction checks passed.")
+    print(
+        f"All {len(outputs)} symmetry "
+        f"reconstruction checks passed."
+    )
 
-# -----------
-# probababababability
-# -----------
 
 def generateProbabilityLUT(with_age=False):
     entries = []
@@ -831,7 +1120,7 @@ def generateProbabilityLUT(with_age=False):
             flame_tips=False,
             flame_rise=False,
             explosion_scatter=False,
-            slow_reactions=False
+            slow_reactions=False,
         )
 
         alternative = evalTile(
@@ -842,90 +1131,151 @@ def generateProbabilityLUT(with_age=False):
             flame_tips=True,
             flame_rise=True,
             explosion_scatter=True,
-            slow_reactions=True
+            slow_reactions=True,
+            solid_flutter=True,
         )
 
         if with_age:
             normal = packAgeEntry(*normal)
             alternative = packAgeEntry(*alternative)
 
-        elements = decodeTile(tile)
-
-        present = set(elements)
+        present = set(decodeTile(tile))
 
         has_slow_reaction = any(
-            pair <= present for pair in SLOW_REACTION_PAIRS
+            pair <= present
+            for pair in SLOW_REACTION_PAIRS
         )
 
         if has_slow_reaction:
-            # Alternative: 1/64 ≈ 1.56%.
-            entries.append((alternative, normal, 0b00))
-        elif Elem.FIRE in present:
-            # Alternative: 4/64 = 6.25%.
-            entries.append((alternative, normal, 0b01))
+            entries.append((
+                alternative,
+                normal,
+                0b00,
+            ))
+        elif present & {
+            Elem.FIRE,
+            Elem.SAND,
+            Elem.EARTH,
+        }:
+            entries.append((
+                alternative,
+                normal,
+                0b01,
+            ))
         else:
-            # Normal: 75%; alternative: 25%.
-            entries.append((normal, alternative, 0b11))
+            entries.append((
+                normal,
+                alternative,
+                0b11,
+            ))
 
     return entries
 
-def generateSymProbabilityLUT(entries, with_age=False):
-    mirror_entry = mirrorAgeEntry if with_age else mirrorTile
+
+def generateSymProbabilityLUT(
+    entries,
+    with_age=False,
+):
+    mirror_entry = (
+        mirrorAgeEntry
+        if with_age
+        else mirrorTile
+    )
+
     compact = [None] * SYMMETRY_ENTRY_COUNT
 
-    for tile, (normal, drifted, code) in enumerate(entries):
+    for tile, (
+        normal,
+        drifted,
+        code,
+    ) in enumerate(entries):
         index, was_mirrored = symmetryIndex(tile)
 
         if was_mirrored:
             normal = mirror_entry(normal)
             drifted = mirror_entry(drifted)
 
-        entry = (normal, drifted, code)
+        entry = (
+            normal,
+            drifted,
+            code,
+        )
 
         if compact[index] is None:
             compact[index] = entry
         elif compact[index] != entry:
             raise ValueError(
-                f"Probability symmetry mismatch: 0x{tile:04X}"
+                f"Probability symmetry mismatch: "
+                f"0x{tile:04X}"
             )
 
-    assert all(entry is not None for entry in compact)
+    assert all(
+        entry is not None
+        for entry in compact
+    )
 
-    # Reconstruct each original entry.
     for tile, expected in enumerate(entries):
         index, was_mirrored = symmetryIndex(tile)
+
         normal, drifted, code = compact[index]
 
         if was_mirrored:
             normal = mirror_entry(normal)
             drifted = mirror_entry(drifted)
 
-        assert (normal, drifted, code) == expected, (
-            f"Probability reconstruction failed: 0x{tile:04X}"
+        assert (
+            normal,
+            drifted,
+            code,
+        ) == expected, (
+            f"Probability reconstruction failed: "
+            f"0x{tile:04X}"
         )
 
-    print("All probability symmetry reconstruction checks passed.")
+    print(
+        "All probability symmetry "
+        "reconstruction checks passed."
+    )
+
     return compact
+
 
 def probabilityOutcomeBits(with_age=False):
     if with_age:
-        return FACE_ELEMENT_BITS + CELLS_PER_FACE * ORIGIN_BITS
+        return (
+            FACE_ELEMENT_BITS
+            + CELLS_PER_FACE * ORIGIN_BITS
+        )
 
     return FACE_ELEMENT_BITS
 
 
-def packProbabilityEntry(normal, drifted, code, with_age=False):
-    outcome_bits = probabilityOutcomeBits(with_age)
+def packProbabilityEntry(
+    normal,
+    drifted,
+    code,
+    with_age=False,
+):
+    outcome_bits = probabilityOutcomeBits(
+        with_age
+    )
+
     outcome_limit = 1 << outcome_bits
 
     if not 0 <= normal < outcome_limit:
-        raise ValueError("Normal outcome does not fit")
+        raise ValueError(
+            "Normal outcome does not fit"
+        )
 
     if not 0 <= drifted < outcome_limit:
-        raise ValueError("Drift outcome does not fit")
+        raise ValueError(
+            "Drift outcome does not fit"
+        )
 
     if not 0 <= code < (1 << PROBABILITY_BITS):
-        raise ValueError("Invalid probability code")
+        raise ValueError(
+            "Invalid probability code"
+        )
 
     return (
         normal
@@ -934,27 +1284,46 @@ def packProbabilityEntry(normal, drifted, code, with_age=False):
     )
 
 
-def unpackProbabilityEntry(entry, with_age=False):
-    outcome_bits = probabilityOutcomeBits(with_age)
+def unpackProbabilityEntry(
+    entry,
+    with_age=False,
+):
+    outcome_bits = probabilityOutcomeBits(
+        with_age
+    )
+
     outcome_mask = (1 << outcome_bits) - 1
     code_mask = (1 << PROBABILITY_BITS) - 1
 
     normal = entry & outcome_mask
-    drifted = (entry >> outcome_bits) & outcome_mask
-    code = (entry >> (2 * outcome_bits)) & code_mask
+
+    drifted = (
+        entry >> outcome_bits
+    ) & outcome_mask
+
+    code = (
+        entry >> (2 * outcome_bits)
+    ) & code_mask
 
     return normal, drifted, code
 
 
 PROBABILITY_ENTRY_BYTES = 8
 
-# Magic, version, flags, entry bytes, probability scale,
-# entry count, and four probability thresholds.
-PROBABILITY_HEADER = struct.Struct("<4sBBBBI4B")
+PROBABILITY_HEADER = struct.Struct(
+    "<4sBBBBI4B"
+)
 
 
-def probabilityHeader(entry_count, with_age=False, symmetry=False):
-    flags = int(with_age) | (int(symmetry) << 1)
+def probabilityHeader(
+    entry_count,
+    with_age=False,
+    symmetry=False,
+):
+    flags = (
+        int(with_age)
+        | (int(symmetry) << 1)
+    )
 
     return PROBABILITY_HEADER.pack(
         b"MPRB",
@@ -968,10 +1337,15 @@ def probabilityHeader(entry_count, with_age=False, symmetry=False):
 
 
 def writeProbabilityLUT(
-    entries, filename, with_age=False, symmetry=False
+    entries,
+    filename,
+    with_age=False,
+    symmetry=False,
 ):
     header = probabilityHeader(
-        len(entries), with_age, symmetry
+        len(entries),
+        with_age,
+        symmetry,
     )
 
     with open(filename, "wb") as file:
@@ -979,23 +1353,33 @@ def writeProbabilityLUT(
 
         for normal, drifted, code in entries:
             packed = packProbabilityEntry(
-                normal, drifted, code, with_age=with_age
+                normal,
+                drifted,
+                code,
+                with_age=with_age,
             )
 
-            file.write(packed.to_bytes(
-                PROBABILITY_ENTRY_BYTES,
-                byteorder="little",
-            ))
+            file.write(
+                packed.to_bytes(
+                    PROBABILITY_ENTRY_BYTES,
+                    byteorder="little",
+                )
+            )
 
 
 def readProbabilityLUT(
-    filename, expected_entries, with_age=False, symmetry=False
+    filename,
+    expected_entries,
+    with_age=False,
+    symmetry=False,
 ):
     with open(filename, "rb") as file:
         data = file.read()
 
     expected_header = probabilityHeader(
-        expected_entries, with_age, symmetry
+        expected_entries,
+        with_age,
+        symmetry,
     )
 
     expected_bytes = (
@@ -1005,16 +1389,24 @@ def readProbabilityLUT(
 
     if len(data) != expected_bytes:
         raise ValueError(
-            f"Expected {expected_bytes} bytes, got {len(data)}"
+            f"Expected {expected_bytes} bytes, "
+            f"got {len(data)}"
         )
 
-    if data[:PROBABILITY_HEADER.size] != expected_header:
-        raise ValueError("Probability LUT header mismatch")
+    if (
+        data[:PROBABILITY_HEADER.size]
+        != expected_header
+    ):
+        raise ValueError(
+            "Probability LUT header mismatch"
+        )
 
     return [
         unpackProbabilityEntry(
             int.from_bytes(
-                data[i:i + PROBABILITY_ENTRY_BYTES],
+                data[
+                    i:i + PROBABILITY_ENTRY_BYTES
+                ],
                 byteorder="little",
             ),
             with_age=with_age,
@@ -1026,15 +1418,19 @@ def readProbabilityLUT(
         )
     ]
 
+
 def main():
     args = parseArgs()
 
     if args.prob:
-        outputs = generateProbabilityLUT(with_age=args.age)
+        outputs = generateProbabilityLUT(
+            with_age=args.age
+        )
 
         if args.sym:
             stored_outputs = generateSymProbabilityLUT(
-                outputs, with_age=args.age
+                outputs,
+                with_age=args.age,
             )
         else:
             stored_outputs = outputs
@@ -1055,42 +1451,61 @@ def main():
 
         total_bytes = (
             PROBABILITY_HEADER.size
-            + len(stored_outputs) * PROBABILITY_ENTRY_BYTES
+            + len(stored_outputs)
+            * PROBABILITY_ENTRY_BYTES
         )
 
     else:
-        # Preserve the existing deterministic formats.
-        outputs = generateLUT(with_age=args.age)
+        outputs = generateLUT(
+            with_age=args.age
+        )
 
         if args.sym:
             stored_outputs = generateSymLUT(
-                outputs, with_age=args.age
+                outputs,
+                with_age=args.age,
             )
+
             verifySymmetryLUT(
-                outputs, stored_outputs, with_age=args.age
+                outputs,
+                stored_outputs,
+                with_age=args.age,
             )
         else:
             stored_outputs = outputs
 
         entry_bytes = 4 if args.age else 2
 
-        writeLUT(stored_outputs, args.output, entry_bytes)
-
-        loaded = readLUT(
-            args.output, len(stored_outputs), entry_bytes
+        writeLUT(
+            stored_outputs,
+            args.output,
+            entry_bytes,
         )
 
-        total_bytes = len(stored_outputs) * entry_bytes
+        loaded = readLUT(
+            args.output,
+            len(stored_outputs),
+            entry_bytes,
+        )
+
+        total_bytes = (
+            len(stored_outputs) * entry_bytes
+        )
 
     assert loaded == stored_outputs
 
-    print(f"Mode: {'symmetry' if args.sym else 'full'}")
+    print(
+        f"Mode: "
+        f"{'symmetry' if args.sym else 'full'}"
+    )
+
     print(f"Age metadata: {args.age}")
     print(f"Probability: {args.prob}")
     print(f"Entries: {len(stored_outputs)}")
     print(f"Bytes: {total_bytes}")
     print(f"Written to: {args.output}")
     print("Binary round-trip check passed.")
+
 
 if __name__ == "__main__":
     main()
