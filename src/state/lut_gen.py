@@ -9,7 +9,6 @@
 import sys
 import argparse
 from enum import IntEnum
-from pathlib import Path
 
 # -----------
 # flag parsing
@@ -153,19 +152,7 @@ ELEMENT_ID_BITS = 4
 FACE_ELEMENT_BITS = CELLS_PER_FACE * ELEMENT_ID_BITS
 FACE_ELEMENT_MASK = (1 << FACE_ELEMENT_BITS) - 1
 
-# Keep in sync with LIFECYCLE_RULES in state/lut.cu (the simulation uses that
-# hardcoded copy; tests/world_age checks this file's .lifecycle.bin against it).
-lifecycles = {
-    Elem.LAVA: (Elem.EARTH, 4),
-    Elem.STEAM: (Elem.AIR, 8),
-    Elem.FIRE: (Elem.HOTAIR, 3),
-    Elem.ICE: (Elem.WATER, 9),
-    Elem.HOTAIR: (Elem.AIR, 3),
-    Elem.EXPLOSION: (Elem.FIRE, 2),
-}
-
-CELL_AGE_BITS = 4
-MAX_CELL_AGE = (1 << CELL_AGE_BITS) - 1 # 15
+# Cell lifecycles (lifetimes) live only in LIFECYCLE_RULES in state/lut.cu.
 
 # -----------
 # probability 
@@ -504,42 +491,6 @@ def mirrorAgeEntry(entry):
 
 
 # -----------
-# actual lifecycle part
-# -----------
-
-def writeLifecycle(filename):
-    data = bytearray()
-
-    for elem in Elem:
-        # Lifetime zero disables automatic lifecycle transitions.
-        next_elem, lifetime = lifecycles.get(elem, (elem, 0))
-
-        if elem in lifecycles and not 1 <= lifetime <= MAX_CELL_AGE:
-            raise ValueError(
-                f"Invalid lifetime for {elem.name}: {lifetime}"
-            )
-
-        if not 0 <= int(next_elem) < (1 << ELEMENT_ID_BITS):
-            raise ValueError(f"Invalid next element: {next_elem}")
-
-        # High nibble: lifetime. Low nibble: next element.
-        packed = (lifetime << ELEMENT_ID_BITS) | int(next_elem)
-        data.append(packed)
-
-        assert (packed & ((1 << ELEMENT_ID_BITS) - 1)) == int(next_elem)
-        assert (packed >> ELEMENT_ID_BITS) == lifetime
-
-    with open(filename, "wb") as file:
-        file.write(data)
-
-    with open(filename, "rb") as file:
-        assert file.read() == data
-
-    print(f"Lifecycle table: {filename}")
-    print(f"Lifecycle bytes: {len(data)}")
-
-
-# -----------
 # stuff for creating the file and helpers for testing
 # -----------
 
@@ -707,12 +658,6 @@ def main():
         args.output, len(stored_outputs), entry_bytes
     )
     assert loaded == stored_outputs
-
-    if args.age:
-        lifecycle_path = Path(args.output).with_suffix(
-            ".lifecycle.bin"
-        )
-        writeLifecycle(lifecycle_path)
 
     print(
         f"Wrote {args.output}: "

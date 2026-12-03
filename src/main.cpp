@@ -110,7 +110,9 @@ void worldTick(std::stop_token stop_token) {
 #endif
       world->updateWorld(world_tick.counter, *lut);
       world->waitForTick();
+#ifdef MEEP_FEATURE_TILEMAJOR
       world->swapBuffers();
+#endif
     }
 
     world_tick.incAndWait(start);

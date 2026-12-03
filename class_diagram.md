@@ -21,15 +21,14 @@ class WorldState {
   dim n, m, k
   size_t n_pad, m_pad, k_pad
   Cell* world
-  Cell* d_curr
-  Cell* d_next
+  Cell* d_world
   +index(x, y, z) size_t
   +index(worldcoord) size_t
   +operator()(worldcoord) Cell&
   +paddedIndex(x, y, z) size_t
   +updateWorld(tick, LUT&)
   +waitForTick()
-  +swapBuffers()
+  +swapBuffers() TILEMAJOR only
   +$device_view DeviceWorldView
 }
 
@@ -157,7 +156,7 @@ DeviceEntityData <|-- DeviceEntity
 DeviceEntity <|-- CellRenderEntity
 
 %% ---------- composition / association ----------
-WorldState *-- Cell : world / d_curr / d_next
+WorldState *-- Cell : world / d_world
 WorldState ..> DeviceWorldView : device_view
 DeviceWorldView ..> Cell : reads / writes
 DeviceWorldView ..> CubeTile : tiles

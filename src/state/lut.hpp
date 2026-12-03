@@ -77,7 +77,7 @@ inline constexpr unsigned CELL_AGE_BITS = 4;
 inline constexpr unsigned MAX_CELL_AGE = (1u << CELL_AGE_BITS) - 1u;
 
 // At age >= lifetime (0 = never), a cell becomes `next` at age 0.
-// Entry byte = lifetime << 4 | next, matching lut_gen.py's .lifecycle.bin.
+// Entry byte = lifetime << 4 | next, from LIFECYCLE_RULES in lut.cu.
 MEEP_HOST_DEVICE std::uint8_t lifecycleEntry(unsigned element);
 MEEP_HOST_DEVICE unsigned lifecycleLifetime(unsigned element);
 MEEP_HOST_DEVICE unsigned lifecycleNext(unsigned element);

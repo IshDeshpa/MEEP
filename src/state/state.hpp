@@ -11,13 +11,10 @@
 #include <vector>
 #include <glm/vec3.hpp>
 
-// Buffer model: TILEMAJOR (tile-major buffer per phase), 1WORLDBUF (one
-// in-place buffer), or neither (ping-pong).
-#if defined(MEEP_FEATURE_TILEMAJOR) && defined(MEEP_FEATURE_1WORLDBUF)
-#error "TILEMAJOR keeps one buffer per tile phase; it cannot combine with 1WORLDBUF"
-#endif
-#if !defined(MEEP_FEATURE_TILEMAJOR) && !defined(MEEP_FEATURE_1WORLDBUF)
-#define MEEP_WORLD_DOUBLE_BUFFER 1 // Row-major current/next, swapped every tick.
+// Buffer model: one row-major buffer updated in place (default), or
+// TILEMAJOR (one tile-major buffer per tile phase).
+#ifdef MEEP_FEATURE_1WORLDBUF
+#error "1WORLDBUF is now the default row-major model; drop it from FEATURES"
 #endif
 
 using dim = std::size_t;
@@ -36,7 +33,6 @@ struct Cell {
   std::uint8_t state: 4;
 };
 
-#if defined(MEEP_FEATURE_DIRTY) || !defined(MEEP_WORLD_DOUBLE_BUFFER)
 struct alignas(8) CubeTile {
   Cell cells[8];
 #ifdef MEEP_FEATURE_DIRTY
@@ -47,9 +43,6 @@ struct alignas(8) CubeTile {
   bool operator!=(const CubeTile& other) const noexcept;
 #endif
 };
-#else
-struct CubeTile { Cell cells[8]; };
-#endif
 static_assert(sizeof(Cell) == 1);
 
 #if MEEP_FEATURE_AGE
@@ -68,12 +61,9 @@ struct DeviceWorldView {
   // live_phase names the newest buffer.
   Cell* tiles[2];
   std::uint32_t live_phase;
-#elif defined(MEEP_FEATURE_1WORLDBUF)
+#else
   // Row-major padded, updated in place.
   Cell* cells;
-#else
-  const Cell* curr;
-  Cell* next;
 #endif
   std::uint32_t n_pad, m_pad, k_pad;
 #ifdef MEEP_FEATURE_DIRTY
@@ -101,17 +91,6 @@ struct DeviceWorldView {
   MEEP_DEVICE
   Cell* locate(std::uint32_t xp, std::uint32_t yp, std::uint32_t zp,
                std::uint32_t& idx) const noexcept;
-#endif
-
-#ifndef MEEP_FEATURE_TILEMAJOR
-  // Tick source and destination (same buffer in 1WORLDBUF).
-#ifdef MEEP_FEATURE_1WORLDBUF
-  MEEP_HOST_DEVICE const Cell* readBuffer() const noexcept { return cells; }
-  MEEP_HOST_DEVICE Cell* writeBuffer() const noexcept { return cells; }
-#else
-  MEEP_HOST_DEVICE const Cell* readBuffer() const noexcept { return curr; }
-  MEEP_HOST_DEVICE Cell* writeBuffer() const noexcept { return next; }
-#endif
 #endif
 
   MEEP_HOST_DEVICE std::uint32_t visibleN() const noexcept { return n_pad - 2; }
@@ -157,13 +136,10 @@ struct WorldState {
   Cell* d_tiles[2];
   // Phase updated by the last updateWorld; published by swapBuffers.
   std::uint32_t pending_phase;
-#elif defined(MEEP_FEATURE_1WORLDBUF)
-  Cell* d_world;
 #else
-  Cell* d_curr;
-  Cell* d_next;
+  Cell* d_world;
 #endif
-  // Refreshed whenever the GPU buffers change roles.
+  // Passed to kernels by value; TILEMAJOR swapBuffers updates live_phase.
   DeviceWorldView device_view;
   cudaStream_t world_tick_stream;
 #ifdef MEEP_FEATURE_DIRTY
@@ -196,8 +172,10 @@ struct WorldState {
 #endif
   void updateWorld(std::size_t tick, LUT& lut);
   void waitForTick();
-  // Publish the finished tick to device_view (no-op in 1WORLDBUF).
+#ifdef MEEP_FEATURE_TILEMAJOR
+  // After waitForTick: publish the phase written by the last updateWorld.
   void swapBuffers();
+#endif
 
 private:
   // Frees every owned resource; safe on partially constructed objects.

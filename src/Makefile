@@ -42,12 +42,14 @@ DEBUG    ?= 0
 # One comma-separated list controls rendering, scan, and simulation features.
 # Simulation features: AGE, PROBABILITY, SYMMETRY.
 FEATURES ?= LIGHTING,TRANSPARENCY,FACEMASK,DYNAMIC_SCAN
+# Added on top of FEATURES, e.g. `make run EXTRA_FEATURES=AGE` keeps the defaults.
+EXTRA_FEATURES ?=
 empty :=
 space := $(empty) $(empty)
 comma := ,
 hash := \#
 
-FEATURE_LIST := $(sort $(subst $(comma),$(space),$(FEATURES)))
+FEATURE_LIST := $(sort $(subst $(comma),$(space),$(FEATURES) $(EXTRA_FEATURES)))
 FEATURE_FLAGS := $(addsuffix =1,$(addprefix -DMEEP_FEATURE_,$(FEATURE_LIST)))
 
 # Simulation features select the generator arguments and LUT filename.
@@ -441,6 +443,7 @@ help:
 	@echo "                         scan: DYNAMIC_SCAN, NAIVE_CPU_SCAN, NAIVE_SCAN, LARGE_NAIVE_SCAN, LARGE_SWEEP_SCAN, LARGE_SWEEP_PADDED_SCAN"
 	@echo "                         simulation: AGE,PROBABILITY,SYMMETRY"
 	@echo "                         FEATURES= disables all optional features"
+	@echo "  EXTRA_FEATURES=...      comma-separated features added to FEATURES (e.g. AGE,DIRTY)"
 	@echo "  LUT=$(LUT)             selected LUT path (defaults to the feature-specific file)"
 	@echo "  MOUSE_MODE=$(MOUSE_MODE)        0: X11, 1: WSL, 2: Xpra"
 	@echo "  RENDERER=$(RENDERER)       CUDA | GL (selects render/ or renderGL/)"

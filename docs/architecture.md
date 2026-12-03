@@ -36,16 +36,17 @@ The status of probabilistic transitions should be confirmed separately.
   pointer by value and exposes lookup; no separate device view allocation is needed.
 - `src/state/state.cu`: the constructor keeps requested n/m/k and padded
   dimensions n+2/m+2/k+2, creates a padded host image, initializes an AIR interior
-  and BLOCK shell, and uploads the same image into both device buffers.
+  and BLOCK shell, and uploads it to the device world buffer (both phase buffers with TILEMAJOR).
   Allocation sizes and current free VRAM are checked before allocating.
   The host image is initialization data, not a live simulation mirror.
 - `WorldState::updateWorld` schedules tiles using padded dimensions.
   The kernel reads a CubeTile, packs/unpacks two faces through material LUT
-  calls, and writes the result. BLOCK immobility belongs entirely to the LUT.
-  Both phases cover every visible cell. The caller waits for completion and
-  calls swapBuffers before submitting the next tick.
+  calls, and writes the result back in place. BLOCK immobility belongs entirely
+  to the LUT. Both phases cover every visible cell. The caller waits for
+  completion before submitting the next tick; TILEMAJOR builds then call
+  swapBuffers to publish the updated phase.
 - `src/main.cpp`: the CPU ticker submits a tick, waits for stream completion,
-  swaps buffers, and sleeps until its requested deadline. Main starts world,
+  publishes the phase (TILEMAJOR only), and sleeps until its requested deadline. Main starts world,
   render, and input threads. A shared `world_mutex` excludes world updates
   from the renderer's complete `stateToWorldLaunch` snapshot operation.
 - CUDA calls use the teammate's CPU-facing src/extra/check.hpp declaration
@@ -106,11 +107,10 @@ per face is another valid mapping, to compare later if needed.
 ### Tile pruning: design choices
 
 Implemented in src/state/state.hpp/cu behind `MEEP_FEATURE_DIRTY` (opt-in via
-`FEATURES=...,DIRTY`; off by default). The full-grid, double-buffered kernel
-skips only stateTransition for sleeping tiles; every tile still loads and writes
-all eight Cells. Without the feature, the full-update baseline compiles no dirty
-bitmap code.
-No dirty-scheduling performance measurements have been made.
+`FEATURES=...,DIRTY`; off by default). Updates are in place, so sleeping
+tiles skip both the load and the store. Without the feature, the full-update
+baseline compiles no dirty bitmap code. Measurements are under "Aging" and in
+`experiments/tick_ncu/`.
 
 Three uint32 bitmaps hold one bit per tile: a shared active map freezes
 activity for the current partition's x/z pair, while phase0_dirty_next and
@@ -151,13 +151,14 @@ future rule-relevant state changes need explicit wakeups.
 Validation on RTX 2070 / CUDA 12.6: run-world_dirty checks 32768 equality cases
 on CPU/GPU and 32 ticks in each of 20 world/rule cases against an independent
 full-update CPU reference. It checks actual change/activity maps, unused tail
-bits, boundary overlaps, sleeping carry-forward with poisoned destinations,
-state preservation, and world-buffer parity. Synthetic identity, gravity,
+bits, boundary overlaps, and state preservation. Synthetic identity, gravity,
 reversible-swap, and cyclic rules isolate scheduling from material decisions.
 Both dirty-enabled and full-update builds pass; Compute Sanitizer memcheck
 reports zero errors/leaks and synccheck reports zero errors for the dirty build.
-The blank-world regression also passes. Scatter, compact dispatch, in-place
-updates, and the storage reductions discussed below remain alternatives.
+The blank-world regression also passes. Scatter, compact dispatch, and the
+storage reductions discussed below remain alternatives. (The validation
+numbers above predate the move to in-place updates; world_dirty now runs in
+every non-AGE build.)
 
 **Activity contract.** For deterministic tile-local rules, initialize both
 partitions active. Keep a fixed activity set through each partition's x/z pair;
@@ -174,17 +175,12 @@ An interior partition-1 tile (i,j,k) overlaps partition-0 tiles
 valid tile grids at the BLOCK shell; no wraparound. Whole-tile propagation is
 conservative; changed-cell propagation could narrow wakeups later.
 
-**Three world-update designs.**
-
-| Design | Sleeping-tile work | Tradeoff |
-| --- | --- | --- |
-| Full update, double buffered | Load, transition, write | Baseline; no activity scheduling |
-| Masked update, double buffered | Load, optionally age, write current state into next | Saves face packing/LUT work, retains whole-world traffic |
-| Active-only movement, in place | None in movement pass | Saves movement traffic; needs separate aging and renderer ownership |
-
-Double buffering requires carry-forward writes or proof that skipped destination
-cells are current; clearing would erase state. In-place updates require disjoint
-tile-local accesses, ordered ticks, and exclusive access against rendering.
+**World-update design (in place).** The current/next double-buffered model
+was removed: it forced sleeping tiles to be copied forward, and measured
+slower in every configuration (RTX 2070, 500³: 0.88 vs 0.53 ms full, 1.25 vs
+0.65 ms DIRTY). In-place updates require disjoint tile-local accesses, ordered
+ticks, and exclusive access against rendering (`world_mutex`). A future rule
+that reads outside its tile needs its own snapshot or second buffer.
 
 Aging (`FEATURES=...,AGE`; nothing is compiled without it) is fused into
 `updateTile`. `Cell::state` is the age. On active tiles:
@@ -192,8 +188,9 @@ Aging (`FEATURES=...,AGE`; nothing is compiled without it) is fused into
    ages by 1, saturating at 15.
 2. `ageTile` then applies lifecycles, before the face transition: a cell whose
    element has lifetime L > 0 and age >= L becomes the next element at age 0.
-   The table is hardcoded in `state/lut.cu` and must match `lifecycles` in
-   `lut_gen.py`; `world_age` checks the generated `.lifecycle.bin`.
+   The table, `LIFECYCLE_RULES` in `state/lut.cu`, is the single source and
+   is meant to be edited freely (lifetimes 1-15; AIR has none). It compiles
+   into constants. `world_age` derives every expectation from it.
 3. The age LUT carries ages along as cells move.
 
 A tile is dirty if any byte changed **or** it is unsettled. Settled means every
@@ -203,12 +200,12 @@ exact: an inactive tile would neither age nor transform.
 
 Costs:
 - A freshly loaded world is fully awake for about 15 × 8 = 120 ticks.
-- After that, DIRTY builds pay almost nothing: 1WORLDBUF+DIRTY at 500³ goes
+- After that, DIRTY builds pay almost nothing: row-major+DIRTY (then `1WORLDBUF`) at 500³ goes
   from 0.65 to 0.68 ms per tick.
 - `ageTile` runs only on aging ticks. A lifecycle can only expire right after
   an increment, because the LUT resets ages to 0 when it changes an element.
   On the GPU it works on four cells per 32-bit word, using `__byte_perm` for
-  the lifecycle lookup. With AGE, 1WORLDBUF full mode at 500³ costs 0.85 ms
+  the lifecycle lookup. With AGE, row-major full mode at 500³ costs 0.85 ms
   (0.53 without AGE). The rest of the overhead is the AGE LUT path.
 - `run-world_age` checks every buffer model and DIRTY combination against a
   full-update CPU reference. `world_blank` and `world_dirty` skip AGE builds.
@@ -250,18 +247,17 @@ scatter alternative; neither it nor block staging is assumed faster.
 indexing. Alternatively compact flags into GPU tile IDs and a device count:
 launch a maximum grid with excess threads returning, or a fixed worker grid
 looping over the active list. Both use `tile_id = active_ids[list_index]` and
-need no CPU count readback. Sparse dispatch does not remove double-buffer
-carry-forward obligations. Hierarchical bitmap scanning is a later option.
+need no CPU count readback. Hierarchical bitmap scanning is a later option.
 Compare total scheduling, propagation, aging, and world-update costs in settled,
 localized-active, and broadly-active scenes. Verify every tick against a full
-reference over multiple x/z pairs, partition changes, and buffer parities.
+reference over multiple x/z pairs and partition changes.
 
 ## Padded world storage
 
 Confirmed boundary policy: exactly one unreactive BLOCK cell on each of the six
 faces, including edges/corners. Requested/visible dimensions remain n,m,k;
 actual allocation dimensions are padded_n=n+2, padded_m=m+2, padded_k=k+2.
-The shell is initialized in the CPU image and both GPU buffers; the interior
+The shell is initialized in the CPU image and the GPU world; the interior
 defaults to AIR until scene-loading functionality is added.
 
 WorldState::index(x,y,z) maps visible coordinates to the padded allocation.
@@ -283,13 +279,13 @@ spheres, and world-edge clipping.
 
 Partition phase 0/1 refers to origins in padded coordinates. Every visible cell
 belongs to a complete tile in both phases, for positive even or odd dimensions.
-Only shell cells can remain uncovered; since both buffers initialize them as
+Only shell cells can remain uncovered; since the upload initializes them as
 BLOCK and LUT rules keep BLOCK unchanged, they need no per-tick copy. Normal
 tile writes are unconditional: there is no special BLOCK branch in the kernel
 or buffer helpers. LUT generation must preserve BLOCK locations and immobility.
 
 Initialization checks padding addition, allocation multiplication, signed
-coordinate range, and current free GPU memory for both buffers. The CPU image
+coordinate range, and current free GPU memory for the world buffer(s). The CPU image
 uses owned array storage and is released with delete[]. No wraparound is used.
 
 The existing world_padding test covers visible/padded indexing and tile helper
@@ -302,39 +298,46 @@ generated `src/build/lut_alpha.bin` (override with
 `--lut`; the application accepts a runtime `--lut FILE` override without
 rebuilding. Both run targets generate alpha if missing or older than its
 generator. Direct application execution also defaults to the alpha path.
-It checks all AIR/BLOCK reference faces, exact LUT upload, both initial GPU
-buffers, and seven ticks on 1x1x1, 3x4x5, 10x14x18, and 100x100x100 worlds.
-Destination interiors are poisoned before each tick to expose missing writes;
-every output cell is compared with an independently constructed blank CPU
-reference. Each tick waits and calls production swapBuffers. RTX 2070
-verification and Compute Sanitizer memcheck passed with zero errors/leaks.
+It checks all AIR/BLOCK reference faces, exact LUT upload, the initial GPU
+world, and seven ticks on 1x1x1, 3x4x5, 10x14x18, and 100x100x100 worlds.
+After each tick every cell from downloadWorld is compared with an independently
+constructed blank CPU reference; TILEMAJOR builds also call production
+swapBuffers and check the published phase. RTX 2070 verification and Compute
+Sanitizer memcheck passed with zero errors/leaks (before in-place became the
+default; not re-run under the sanitizer since).
 This establishes blank-world stability, not nonblank material behavior.
+
+### Default row-major storage (in place)
+
+The default layout is one row-major padded buffer (z fastest), so one tile
+spans four rows. Tiles update in place: a phase's tiles are disjoint, so no
+thread sees a partial update. Inactive DIRTY tiles skip both the read and the
+write, and unchanged tiles are never stored. There is no swapBuffers in this
+build. It gives up render/tick overlap through double buffering (today
+`world_mutex` serializes them anyway) and assumes every rule reads only its own
+tile. On the mostly static benchmark worlds it is the fastest full-update model.
+This was the `1WORLDBUF` flag until it became the default; the old ping-pong
+model is gone, and `FEATURES=...,1WORLDBUF` is now a compile error.
 
 ### Tile-major storage (`MEEP_FEATURE_TILEMAJOR`, opt-in)
 
-The default layout is row-major padded (z fastest), so one tile spans four rows.
-With `FEATURES=...,TILEMAJOR`, `curr`/`next` are replaced by one buffer per tile
-phase, `tiles[p]`. Tile t of phase p owns bytes [8t, 8t+8) in cell order c.
+With `FEATURES=...,TILEMAJOR`, the row-major buffer is replaced by one buffer
+per tile phase, `tiles[p]`. Tile t of phase p owns bytes [8t, 8t+8) in cell order c.
 - The first tick of a phase (x faces) gathers each p-tile from `tiles[p^1]`
   (source byte 7-c of q-tiles t-q and t+p per axis) and writes 8 contiguous
   bytes.
 - The second tick (z faces) runs in place with one 64-bit load/store.
-- `swapBuffers` publishes `live_phase` instead of swapping pointers.
+- `swapBuffers` (compiled only in this build) publishes `live_phase` after
+  `waitForTick`.
 - `readCell` takes the live buffer if that phase covers the cell, otherwise the
   other buffer, so renderer kernels are unchanged.
 - Shell cells covered by only one phase are gathered from the tile's own
   previous bytes, so LUTs that move BLOCK still match the CPU reference. Shell
   edges and corners in no tile of either phase are never simulated.
-- With `DIRTY`, inactive tiles skip both ticks entirely; no carry-forward copy
-  is needed.
+- With `DIRTY`, inactive tiles skip both ticks entirely.
 
-`FEATURES=...,1WORLDBUF` (cannot combine with TILEMAJOR) keeps the default
-row-major layout but drops `curr`/`next`. Tiles update in place: inactive DIRTY
-tiles skip both the read and the write, and unchanged tiles are never stored.
-`swapBuffers` is a no-op. It gives up render/tick overlap through double
-buffering and assumes every rule reads only its own tile. On the mostly static
-benchmark worlds it is the fastest full-update model; see the plan notes before
-choosing a default.
+Which of row-major in place and TILEMAJOR wins when most tiles change every
+tick is still open; see `experiments/tick_ncu/TILEMAJOR_PLAN.md`.
 
 Ticker indices (DeviceWorldView dimensions, tile ids, kernel parameters) are
 `uint32_t` in every build, because GPUs have no 64-bit integer divide. The
@@ -475,7 +478,7 @@ TickSource treats zero as unpaced, while the application's world/render loops
 currently disable work at nonpositive rates. TickRates provides named defaults from one through sixty
 ticks per second. Each iteration derives its period from the configured rate,
 records a steady-clock start, submits updateWorld, waits for GPU completion
-through WorldState::waitForTick, calls swapBuffers, and increments the completed tick counter.
+through WorldState::waitForTick, calls swapBuffers (TILEMAJOR only), and increments the completed tick counter.
 For nonzero periods it calls std::this_thread::sleep_until(start + period).
 The effective remaining sleep is max(0, period - elapsed), including GPU work.
 
@@ -488,13 +491,14 @@ exactly 30 and 60 ticks/s before scheduler delay and timing granularity.
 waitForTick currently synchronizes the dedicated simulation CUDA stream used by
 updateWorld and checks asynchronous errors. It is not a device-wide wait,
 but blocking-stream dependencies can still couple it to other work.
-Main holds `world_mutex` across updateWorld, waitForTick, and swapBuffers.
+Main holds `world_mutex` across updateWorld, waitForTick, and (TILEMAJOR)
+swapBuffers.
 The renderer takes the same mutex before calling stateToWorldLaunch and holds
 it until the function returns. The nonempty path synchronizes render_stream
 after creating entities; the empty path has already synchronized the visibility
 scan. Thus both paths finish GPU reads before unlocking. Holding a mutex only
 around kernel submission or a device_view copy would leave GPU reads exposed
-to later writes to either world buffer.
+to later in-place writes to the world buffer.
 
 Projection, clipping, rasterization, window presentation, and timing sleeps
 run outside this lock. World and render loops have independent rates; a frame
@@ -506,7 +510,7 @@ not establish GPU independence or pin that thread to a CPU core.
 Main starts the world, render, and input threads. Its world/render loops treat
 nonpositive configured tick rates as disabled. With world ticking disabled,
 the renderer can continue taking snapshots of the unchanged world. Default padded
-state upload, material LUT calls, post-wait swapBuffers, and explicit scene
+state upload, material LUT calls, in-place ticks, and explicit scene
 loading are implemented. A future cross-thread tick-rate setter needs atomic
 or locked access; the current defaults are compile-time constants.
 
@@ -534,11 +538,12 @@ by coordinates instead of repacking the whole world between partitions.
 Use explicit byte masks/shifts for a portable serialized layout rather than
 relying on C++ bitfield order. Benchmark more aggressive packing later.
 
-Double buffering remains the conservative baseline. An in-place variant is
-possible if each substep reads and writes only its own disjoint tile, kernels
-are ordered, and no renderer or other pass reads a changing world. That is a
-legitimate later alternative; it loses the stable previous-state buffer and
-must be revisited if rules read outside their tile.
+The implementation chose the in-place variant over double buffering: each
+substep reads and writes only its own disjoint tile, kernels are ordered on one
+stream, and `world_mutex` keeps the renderer off a changing world. Steps 2-4
+and 6 above therefore apply in place, with no next buffer and no buffer roles.
+It loses the stable previous-state buffer and must be revisited if rules read
+outside their tile.
 
 ## Problems to resolve or avoid
 
@@ -546,10 +551,8 @@ must be revisited if rules read outside their tile.
   partition and test movement across old tile boundaries.
 - **Boundary coverage:** the one-cell BLOCK shell resolves omitted visible
   edge cells in both partitions. Keep logical coordinates distinct from padded
-  indices and initialize both buffers. LUT rules must keep BLOCK static; do
+  indices and initialize every world buffer. LUT rules must keep BLOCK static; do
   not hide a broken rule behind material-specific buffer-write filtering.
-- **Incomplete next buffer:** skipping clean tiles without copying them or
-  another validity scheme exposes state from an older tick after swapping.
 - **Dirty does not mean permanently inactive:** a tile unchanged under x rules
   may change under z rules or a shifted partition. Time, age, random trials,
   emitters, and neighbors can also reactivate it. Track dependencies and phase
@@ -598,7 +601,7 @@ IDs and dense material-only indexing:
 At 16 materials, those sizes are 128 KiB and 16 GiB respectively.
 A separate two-byte probability per cube entry would add 8 GiB.
 These are calculated sizes, not measured performance. Actual allocation also
-includes both worlds, rendering resources, current VRAM use, and headroom.
+includes the world buffer(s), rendering resources, current VRAM use, and headroom.
 The full 16-material cube LUT is unsuitable for the documented 8 GiB RTX 2070.
 
 The current nibble-key face LUT reserves all 16^4 entries even when fewer
@@ -772,7 +775,8 @@ An explicit host snapshot remains an alternative for a CPU renderer. OpenGL
 interop is another option, not the current renderer; verify platform support
 before choosing it.
 
-Simulation double buffering alone does not guarantee renderer safety:
+If a second world buffer returns for render/tick overlap, double buffering
+alone does not guarantee renderer safety:
 if rendering still reads B, the simulation may read B while writing A, but
 must not start writing B on the following substep until that reader finishes.
 A third buffer or independent snapshot helps overlap but still needs ownership.
@@ -818,7 +822,6 @@ Deferred but important:
 - Should rendering block, repeat the latest frame, or skip intermediate states?
 - When would dirty scheduling save enough work to justify its correctness cost?
 - How should aging/probability reactivate apparently unchanged regions?
-- Would in-place disjoint updates simplify storage after rendering is settled?
 - What command ordering, replay, and snapshot versioning will future edits need?
 
 ## Alpha milestones

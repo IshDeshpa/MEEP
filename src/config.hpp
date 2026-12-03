@@ -22,7 +22,7 @@ constexpr double PLAYER_SPEED = 1.0;
 
 #if defined(MEEP_FEATURE_AGE) && MEEP_FEATURE_AGE
 // Every cell ages by one on ticks where tick % AGE_TICK_PERIOD == 0.
-constexpr unsigned AGE_TICK_PERIOD = 8;
+constexpr unsigned AGE_TICK_PERIOD = 64;
 static_assert(AGE_TICK_PERIOD > 0);
 #endif
 
@@ -44,6 +44,6 @@ constexpr double MOUSE_SENSITIVITY = 0.002;
 #endif
 
 #if MEEP_MOUSE_MODE == 1
-constexpr double MOUSE_SENSITIVITY = 0.1;
+constexpr double MOUSE_SENSITIVITY = 0.06;
 #endif
 

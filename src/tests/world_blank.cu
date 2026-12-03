@@ -45,16 +45,6 @@ void checkCells(const std::vector<Cell>& actual, const std::vector<Cell>& expect
     }
 }
 
-#ifdef MEEP_WORLD_DOUBLE_BUFFER
-void checkBuffer(const Cell* buffer, const std::vector<Cell>& expected,
-                 const std::string& label) {
-    std::vector<Cell> actual(expected.size());
-    CUDA_CHECK(cudaMemcpy(actual.data(), buffer, actual.size() * sizeof(Cell),
-                          cudaMemcpyDeviceToHost));
-    checkCells(actual, expected, label);
-}
-#endif
-
 void checkLive(const WorldState& world, const std::vector<Cell>& expected,
                const std::string& label) {
     std::vector<Cell> actual;
@@ -74,11 +64,16 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
         bitmap_bytes += (phase == 0 ? 2 : 1) * ((tiles + 31) / 32) * sizeof(uint32_t);
     }
 #endif
-    const size_t required_bytes = FACE_LUT_SIZE + 2 * buffer_bytes + bitmap_bytes;
+#ifdef MEEP_FEATURE_TILEMAJOR
+    constexpr size_t world_buffers = 2; // One per tile phase (upper bound).
+#else
+    constexpr size_t world_buffers = 1;
+#endif
+    const size_t required_bytes = FACE_LUT_SIZE + world_buffers * buffer_bytes + bitmap_bytes;
     size_t free_bytes = 0, total_bytes = 0;
     CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
     std::cout << n << 'x' << m << 'x' << k << ": LUT=" << FACE_LUT_SIZE
-              << ", two buffers=" << 2 * buffer_bytes
+              << ", world buffers=" << world_buffers * buffer_bytes
               << ", bitmaps=" << bitmap_bytes
               << ", total required=" << required_bytes
               << ", free=" << free_bytes << ", used=" << total_bytes - free_bytes
@@ -90,11 +85,8 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
 #ifdef MEEP_FEATURE_TILEMAJOR
     require(world.device_view.tiles[0] == world.d_tiles[0] &&
                 world.device_view.tiles[1] == world.d_tiles[1] &&
-#elif defined(MEEP_FEATURE_1WORLDBUF)
-    require(world.device_view.cells == world.d_world &&
 #else
-    require(world.device_view.curr == world.d_curr &&
-                world.device_view.next == world.d_next &&
+    require(world.device_view.cells == world.d_world &&
 #endif
                 world.device_view.m_pad == world.m_pad &&
                 world.device_view.k_pad == world.k_pad,
@@ -106,7 +98,6 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
 
     // Independent CPU reference: AIR interior, BLOCK shell, zero state bits.
     std::vector<Cell> expected(count);
-    auto poisoned = expected;
     for (size_t x = 0; x < n + 2; ++x) {
         for (size_t y = 0; y < m + 2; ++y) {
             for (size_t z = 0; z < k + 2; ++z) {
@@ -114,53 +105,30 @@ void checkWorld(size_t n, size_t m, size_t k, const std::string& file_path,
                 const bool border = x == 0 || x == n + 1 || y == 0 ||
                                     y == m + 1 || z == 0 || z == k + 1;
                 expected[index] = Cell{border ? Element::BLOCK : Element::AIR, 0};
-                poisoned[index] = border ? expected[index]
-                    : Cell{static_cast<Element>(15), 15};
             }
         }
     }
     require(std::memcmp(world.world, expected.data(), buffer_bytes) == 0,
             "CPU world did not initialize blank");
     checkLive(world, expected, "Initial world");
-#ifdef MEEP_WORLD_DOUBLE_BUFFER
-    checkBuffer(world.d_curr, expected, "Initial current buffer");
-    checkBuffer(world.d_next, expected, "Initial next buffer");
-    const Cell* original_current = world.d_curr;
-#endif
     for (size_t tick = 0; tick < ticks; ++tick) {
-#ifdef MEEP_WORLD_DOUBLE_BUFFER
-        // Expose skipped output writes; source world stays entirely blank.
-        CUDA_CHECK(cudaMemcpy(world.d_next, poisoned.data(), buffer_bytes,
-                              cudaMemcpyHostToDevice));
-#endif
 #ifdef MEEP_FEATURE_DIRTY
         if ((tick & 1) == 0) world.updateActiveTiles(tick);
 #endif
         world.updateWorld(tick, lut);
         world.waitForTick();
-#ifdef MEEP_WORLD_DOUBLE_BUFFER
-        checkBuffer(world.d_next, expected, "Output after tick " + std::to_string(tick));
-        checkBuffer(world.d_curr, expected, "Input after tick " + std::to_string(tick));
-#endif
-        // Exercise the production swap after GPU completion.
-        world.swapBuffers();
-        checkLive(world, expected, "World after tick " + std::to_string(tick));
 #ifdef MEEP_FEATURE_TILEMAJOR
+        // Exercise the production phase publish after GPU completion.
+        world.swapBuffers();
         require(world.device_view.live_phase == ((tick >> 1) & 1),
                 "swapBuffers did not publish the updated tile phase");
-#elif defined(MEEP_FEATURE_1WORLDBUF)
-        require(world.device_view.cells == world.d_world,
-                "swapBuffers changed the single world buffer");
 #else
-        require(world.device_view.curr == world.d_curr &&
-                    world.device_view.next == world.d_next,
-                "Stored device view did not follow buffer swap");
-        require((world.d_curr == original_current) == ((tick & 1) != 0),
-                "Incorrect buffer parity");
+        require(world.device_view.cells == world.d_world,
+                "Tick changed the single world buffer");
 #endif
+        checkLive(world, expected, "World after tick " + std::to_string(tick));
     }
-    std::cout << "PASS: " << ticks << " ticks; AIR interior, BLOCK shell, zero state; "
-              << "all output cells written; explicit swapBuffers calls\n";
+    std::cout << "PASS: " << ticks << " ticks; AIR interior, BLOCK shell, zero state\n";
 }
 } // namespace
 

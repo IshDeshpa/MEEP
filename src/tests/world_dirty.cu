@@ -14,7 +14,6 @@
 #define MEEP_SRC_DIR "src"
 #endif
 
-#if defined(MEEP_FEATURE_DIRTY) || !defined(MEEP_WORLD_DOUBLE_BUFFER)
 namespace {
 void require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
@@ -185,9 +184,6 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
         std::vector<bool>(tileCount(grids[0]), true), std::vector<bool>(tileCount(grids[1]), true)};
     std::array<std::vector<bool>, 2> activity{
         std::vector<bool>(tileCount(grids[0])), std::vector<bool>(tileCount(grids[1]))};
-#ifdef MEEP_WORLD_DOUBLE_BUFFER
-    const Cell* original_curr = world.d_curr;
-#endif
     size_t sleeping = 0;
     for (size_t tick = 0; tick < 32; ++tick) {
         const size_t phase = (tick >> 1) & 1, face = tick & 1;
@@ -230,22 +226,14 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
                 }
             }
         }
-#ifdef MEEP_WORLD_DOUBLE_BUFFER
-        // Poison visible destinations to catch missing sleeping-tile carry-forward.
-        // (Single-buffer and tile-major updates are in place: sleeping tiles are never rewritten.)
-        auto poisoned = current;
-        for (size_t x = 1; x <= n; ++x)
-            for (size_t y = 1; y <= m; ++y)
-                for (size_t z = 1; z <= k; ++z)
-                    poisoned[cellIndex(padded, x, y, z)] = Cell{static_cast<Element>(15), 15};
-        CUDA_CHECK(cudaMemcpy(world.d_next, poisoned.data(), world_bytes, cudaMemcpyHostToDevice));
-#endif
 #ifdef MEEP_FEATURE_DIRTY
         if ((tick & 1) == 0) world.updateActiveTiles(tick);
 #endif
         world.updateWorld(tick, lut);
         world.waitForTick();
+#ifdef MEEP_FEATURE_TILEMAJOR
         world.swapBuffers();
+#endif
         std::vector<Cell> actual;
         world.downloadWorld(actual);
         require(actual.size() == cell_count, "Wrong downloaded world size");
@@ -258,9 +246,6 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
         checkBitmap(phase == 0 ? world.d_phase0_dirty_next : world.d_phase1_dirty_next,
                     changes[phase], "changes tick=" + std::to_string(tick));
 #endif
-#ifdef MEEP_WORLD_DOUBLE_BUFFER
-        require((world.d_curr == original_curr) == ((tick & 1) != 0), "Wrong world buffer parity");
-#endif
         current = std::move(next);
     }
     if (mode == 0) require(sleeping != 0, "Identity fixture did not exercise sleeping tiles");
@@ -270,7 +255,6 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
     std::cout << "PASS: 32 ticks against full CPU reference; reference sleeping tile visits=" << sleeping << '\n';
 }
 } // namespace
-#endif
 
 int main() {
 #if MEEP_FEATURE_AGE
@@ -278,10 +262,6 @@ int main() {
     std::cout << "SKIP: AGE build (see world_age)\n";
     return 0;
 #endif
-#if !defined(MEEP_FEATURE_DIRTY) && defined(MEEP_WORLD_DOUBLE_BUFFER)
-    std::cout << "SKIP: built without MEEP_FEATURE_DIRTY, TILEMAJOR, or 1WORLDBUF\n";
-    return 0;
-#else
     try {
 #ifdef MEEP_FEATURE_DIRTY
         checkEquality();
@@ -289,10 +269,9 @@ int main() {
         const size_t sizes[][3] = {{1, 1, 1}, {3, 4, 5}, {6, 6, 6}, {9, 8, 7}, {32, 18, 14}};
         for (unsigned mode = 0; mode < 4; ++mode)
             for (const auto& size : sizes) checkWorld(size[0], size[1], size[2], mode);
-        std::cout << "PASS: dirty scheduling, bitmap tails, phase overlap, state bits, and world parity\n";
+        std::cout << "PASS: dirty scheduling, bitmap tails, phase overlap, state bits, and CPU reference match\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;
     }
-#endif
 }

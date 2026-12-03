@@ -2,7 +2,8 @@
 // window, renderer, input thread, or pacing (tick rate 0 = unlimited).
 //
 // Per tick, exactly as main.cpp does under world_mutex:
-//   [DIRTY, even tick] updateActiveTiles -> updateWorld -> waitForTick -> swapBuffers
+//   [DIRTY, even tick] updateActiveTiles -> updateWorld -> waitForTick
+//   [-> swapBuffers in TILEMAJOR]
 // Host wall time covers that whole sequence (launch + GPU + sync); GPU time is
 // cudaEvent elapsed time on world_tick_stream around the kernel launches.
 //
@@ -116,7 +117,9 @@ int main(int argc, char* argv[]) {
             world.updateWorld(tick, lut);
             CUDA_CHECK(cudaEventRecord(ev_stop, world.world_tick_stream));
             world.waitForTick();
+#ifdef MEEP_FEATURE_TILEMAJOR
             world.swapBuffers();
+#endif
             const auto t1 = Clock::now();
 
             if (profile_count && tick + 1 == profile_start + profile_count)

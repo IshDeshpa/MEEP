@@ -1,7 +1,7 @@
 // AGE builds: cell aging, lifecycles, and the settled-aware dirty rule.
 // 1. Device ageTile/tileSettled (run through a wrapper kernel) against
-//    hand-worked sequences and, exhaustively, against the scalar reference
-//    below; the hardcoded lifecycle table against lut_gen.py's .lifecycle.bin.
+//    expectations derived from the lifecycle table (any lifetimes) and,
+//    exhaustively, against the scalar reference below.
 // 2. A mixed world run against a full-update CPU reference (every tile ages and
 //    transitions every tick), comparing every cell byte and, in DIRTY builds,
 //    the activity and change bitmaps. Works for every world buffer model.
@@ -117,7 +117,7 @@ bool deviceTileSettled(const CubeTile& tile) {
     return runDeviceAging({tile}, false).settled[0];
 }
 
-void checkHelpers(const std::filesystem::path& lut_path) {
+void checkHelpers() {
     // The device's 4-cells-per-word aging assumes byte = age << 4 | element.
     const Cell layout{static_cast<Element>(0xA), 0x5};
     unsigned char layout_byte;
@@ -136,44 +136,58 @@ void checkHelpers(const std::filesystem::path& lut_path) {
     requireTile(tile, Element::AIR, 15, "AIR saturates");
     require(deviceTileSettled(tile), "Saturated AIR stays settled");
 
-    // Non-aging ticks leave ages alone.
-    requireTile(deviceAgeTile(filledTile(Element::WATER, 3), false), Element::WATER, 3, "No age step");
+    // Expectations below come from lifecycleLifetime/lifecycleNext, so the
+    // lifecycle table can change freely. Only AIR having no lifecycle is assumed.
+    const auto element = [](unsigned id) { return static_cast<Element>(id); };
+    const auto name = [](unsigned id) { return "element " + std::to_string(id); };
 
-    // LAVA (lifetime 4): age 2 -> 3 stays LAVA; age 3 -> 4 becomes EARTH at age 0.
-    requireTile(deviceAgeTile(filledTile(Element::LAVA, 2), true), Element::LAVA, 3, "LAVA 2+1");
-    requireTile(deviceAgeTile(filledTile(Element::LAVA, 3), true), Element::EARTH, 0, "LAVA 3+1");
-    require(!deviceTileSettled(filledTile(Element::LAVA, 15)), "Lifecycle elements never settle");
-
-    // EXPLOSION(2) -> FIRE(3) -> HOTAIR(3) -> AIR, one aging step at a time.
-    const std::pair<Element, unsigned> chain[] = {
-        {Element::EXPLOSION, 1}, {Element::FIRE, 0},   {Element::FIRE, 1},
-        {Element::FIRE, 2},      {Element::HOTAIR, 0}, {Element::HOTAIR, 1},
-        {Element::HOTAIR, 2},    {Element::AIR, 0},    {Element::AIR, 1}};
-    tile = filledTile(Element::EXPLOSION, 0);
-    for (unsigned step = 0; step < std::size(chain); ++step) {
-        tile = deviceAgeTile(tile, true);
-        requireTile(tile, chain[step].first, chain[step].second,
-                    "Lifecycle chain step " + std::to_string(step + 1));
+    for (unsigned e = 0; e < LUT_ELEMENT_COUNT; ++e) {
+        const unsigned lifetime = lifecycleLifetime(e);
+        // Non-aging ticks leave ages alone (below the lifetime, if any).
+        const unsigned still = lifetime ? lifetime - 1 : 3;
+        requireTile(deviceAgeTile(filledTile(element(e), still), false), element(e), still,
+                    name(e) + " without age step");
+        if (lifetime == 0) continue;
+        // Age L-2 + 1 stays put at L-1; age L-1 + 1 expires into next at age 0.
+        if (lifetime >= 2)
+            requireTile(deviceAgeTile(filledTile(element(e), lifetime - 2), true), element(e),
+                        lifetime - 1, name(e) + " before expiry");
+        requireTile(deviceAgeTile(filledTile(element(e), lifetime - 1), true),
+                    element(lifecycleNext(e)), 0, name(e) + " expiry");
+        require(!deviceTileSettled(filledTile(element(e), MAX_CELL_AGE)),
+                name(e) + ": lifecycle elements never settle");
     }
 
-    // The hardcoded table must match the generator's lifecycle file.
-    std::filesystem::path lifecycle_path = lut_path;
-    lifecycle_path.replace_extension(".lifecycle.bin");
-    if (std::filesystem::exists(lifecycle_path)) {
-        std::ifstream file(lifecycle_path, std::ios::binary);
-        std::array<unsigned char, LUT_ELEMENT_COUNT> bytes{};
-        require(std::filesystem::file_size(lifecycle_path) == bytes.size() &&
-                    bool(file.read(reinterpret_cast<char*>(bytes.data()), bytes.size())),
-                "Unreadable lifecycle file " + lifecycle_path.string());
-        for (unsigned element = 0; element < LUT_ELEMENT_COUNT; ++element)
-            require(bytes[element] == lifecycleEntry(element),
-                    "lut.hpp lifecycle table differs from " + lifecycle_path.string() +
-                    " at element " + std::to_string(element));
-        std::cout << "PASS: hardcoded lifecycle table matches " << lifecycle_path.filename() << '\n';
-    } else {
-        std::cout << "NOTE: " << lifecycle_path << " not found; table comparison skipped\n";
+    // Follow every lifecycle chain one aging step at a time, stopping at an
+    // element without a lifecycle (one extra step: it just ages) or on a cycle.
+    for (unsigned start = 0; start < LUT_ELEMENT_COUNT; ++start) {
+        if (lifecycleLifetime(start) == 0) continue;
+        std::array<bool, LUT_ELEMENT_COUNT> visited{};
+        unsigned current = start;
+        tile = filledTile(element(start), 0);
+        unsigned step = 0;
+        while (true) {
+            visited[current] = true;
+            const unsigned lifetime = lifecycleLifetime(current);
+            const std::string label = "chain from " + name(start) + " step ";
+            if (lifetime == 0) {
+                tile = deviceAgeTile(tile, true);
+                requireTile(tile, element(current), 1, label + std::to_string(++step));
+                break;
+            }
+            for (unsigned age = 1; age < lifetime; ++age) {
+                tile = deviceAgeTile(tile, true);
+                requireTile(tile, element(current), age, label + std::to_string(++step));
+            }
+            const unsigned next = lifecycleNext(current);
+            tile = deviceAgeTile(tile, true);
+            requireTile(tile, element(next), 0, label + std::to_string(++step));
+            if (visited[next]) break;
+            current = next;
+        }
     }
-    std::cout << "PASS: aging, saturation, settling, and lifecycle chain\n";
+
+    std::cout << "PASS: aging, saturation, settling, and every lifecycle chain\n";
 }
 
 // Compare the device helpers with the scalar reference for every cell byte
@@ -347,7 +361,9 @@ void checkWorld(size_t n, size_t m, size_t k, LUT& lut, DeviceLUTView& host_lut,
 #endif
         world.updateWorld(tick, lut);
         world.waitForTick();
+#ifdef MEEP_FEATURE_TILEMAJOR
         world.swapBuffers();
+#endif
         std::vector<Cell> actual;
         world.downloadWorld(actual);
         for (size_t i = 0; i < cell_count; ++i)
@@ -386,7 +402,7 @@ int main(int argc, char* argv[]) {
             ? std::filesystem::path(argv[1])
             : std::filesystem::path(MEEP_SRC_DIR) /
                   (std::string("build/lut_a1_p0_s") + (MEEP_FEATURE_SYMMETRY ? "1" : "0") + ".bin");
-        checkHelpers(lut_path);
+        checkHelpers();
         checkDeviceAging();
 
         LUT lut(lut_path.c_str());

@@ -236,21 +236,21 @@ void unpackFace(FaceETile face, CubeTile& tile, unsigned tl, unsigned tr,
 
 #if MEEP_FEATURE_AGE
 
-// Cell lifecycles; unlisted elements never change. Keep in sync with
-// lut_gen.py (tests/world_age checks).
+// Cell lifecycles: the single source, edit freely (lifetime 1-15, rebuild).
+// Unlisted elements never change; AIR must not get a lifecycle.
 struct LifecycleRule {
     std::uint8_t element, next, lifetime;
 };
 constexpr LifecycleRule LIFECYCLE_RULES[] = {
-    {3 /* LAVA */,      2 /* EARTH */,  4},
-    {5 /* STEAM */,     0 /* AIR */,    8},
-    {6 /* FIRE */,      9 /* HOTAIR */, 3},
-    {8 /* ICE */,       1 /* WATER */,  9},
-    {9 /* HOTAIR */,    0 /* AIR */,    3},
+    {3 /* LAVA */,      2 /* EARTH */, 15},
+    {5 /* STEAM */,     1 /* WATER */,  8},
+    {6 /* FIRE */,      9 /* HOTAIR */, 4},
+    {8 /* ICE */,       1 /* WATER */, 15},
+    {9 /* HOTAIR */,    0 /* AIR */,    8},
     {10 /* EXPLOSION */, 6 /* FIRE */,  2},
 };
 
-// Same byte as lut_gen.py's .lifecycle.bin: lifetime << 4 | next.
+// Entry byte: lifetime << 4 | next.
 static constexpr std::uint8_t lifecycleByte(unsigned element) {
     for (const LifecycleRule& rule : LIFECYCLE_RULES)
         if (rule.element == element)
@@ -305,7 +305,6 @@ static constexpr bool lifecycleRulesValid() {
     return true;
 }
 static_assert(lifecycleRulesValid(), "Lifecycle element or lifetime out of range");
-static_assert(lifecycleByte(3) == ((4u << ELEMENT_ID_BITS) | 2u), "LAVA -> EARTH at 4");
 static_assert(lifecycleByte(0) == 0u, "AIR never changes");
 
 MEEP_HOST_DEVICE

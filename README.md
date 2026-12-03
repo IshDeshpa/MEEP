@@ -20,15 +20,15 @@ representation, material rules, and rendering are still being explored.
 ## World state prototype
 
 The main prototype in `src/` keeps visible dimensions `n,m,k` and allocates
-`(n+2)*(m+2)*(k+2)` cells with an unrendered, one-cell BLOCK shell. Both device
-buffers start with AIR inside and BLOCK outside. Tile access uses visible-world
+`(n+2)*(m+2)*(k+2)` cells with an unrendered, one-cell BLOCK shell. The device
+buffer starts with AIR inside and BLOCK outside. Tile access uses visible-world
 coordinates through DeviceWorldView; padding and strides are handled internally.
 The renderer's signed coordinate access also supports the padded halo.
 Face types, packing helpers, binary LUT loading, and device lookup live in
-`src/state/lut.hpp/cu`. World ticks use the LUT; `worldTick` waits for completion
-and calls `swapBuffers`. Main constructs a blank world, loads a LUT, and starts the
+`src/state/lut.hpp/cu`. World ticks use the LUT and update tiles in place; `worldTick` waits for
+completion (and calls `swapBuffers` in `TILEMAJOR` builds to publish the phase). Main constructs a blank world, loads a LUT, and starts the
 tick/render threads. See the [architecture model](docs/architecture.md).
-World updates (including GPU completion and buffer swaps) and
+World updates (including GPU completion) and
 `stateToWorldLaunch` share a mutex. The renderer releases it after the entity
 snapshot is complete; projection, clipping, rasterization, display, and tick
 pacing run outside the world lock.
@@ -111,8 +111,8 @@ use `-O0 -g` and CUDA `-G`, which still has a performance cost.
 
 `make run-world_blank` loads the alpha LUT and checks seven GPU ticks
 on four blank worlds, including 100x100x100. It verifies AIR interiors, BLOCK
-padding, state bits, output coverage, LUT upload, and buffer parity using
-`updateActiveTiles` (even ticks, `DIRTY` builds only), `updateWorld`, `waitForTick`, and `swapBuffers`.
+padding, state bits, and LUT upload using `updateActiveTiles` (even ticks,
+`DIRTY` builds only), `updateWorld`, `waitForTick`, and `swapBuffers` (`TILEMAJOR` only).
 Supply another LUT with `ARGS=/absolute/path/to/rules.bin`. Set `CUDA_HOME` for a nonstandard toolkit.
 Dirty-tile scheduling is opt-in: build with `DIRTY` in `FEATURES` (for example
 `make FEATURES=LIGHTING,TRANSPARENCY,FACEMASK,DIRTY`), which defines
@@ -120,12 +120,11 @@ Dirty-tile scheduling is opt-in: build with `DIRTY` in `FEATURES` (for example
 partition's changes. A separate one-thread-per-tile kernel rebuilds activity on
 every even tick; both orientations reuse it. The activity and update kernels run
 in order on `world_tick_stream` with no CPU wait between them; sleeping tiles
-still copy into the next world buffer. Without the feature, no bitmap code is
+are neither read nor written. Without the feature, no bitmap code is
 compiled and every tile updates.
-`make -C src run-world_dirty FEATURES=...,DIRTY` checks material-only tile equality and 20 synthetic
-world/rule cases against a full CPU reference, including exact activity/change
-bits, boundary overlap, sleeping carry-forward, and buffer parity. Dirty timing
-has not been measured. The older `world_padding` test still needs its call sites
+`make -C src run-world_dirty` (any non-`AGE` build) checks 20 synthetic
+world/rule cases against a full CPU reference. With `DIRTY` it also checks
+material-only tile equality, exact activity/change bits, and boundary overlap. The older `world_padding` test still needs its call sites
 adapted to the LUT API.
 
 `make run-render_mask_lifetime` checks triangle-mask storage across 1,024

@@ -188,11 +188,14 @@ Per-kernel NCU at 500³. These are single-pass quick checks with `--cache-contro
 | gatherActiveTiles | 1.15 ms, 157 M inst | 0.82 ms, 83 M inst |
 
 ### Open follow-ups
+The current to-do list and the two-buffer removal tradeoffs are in `HANDOFF.md`.
 - `gatherActiveTiles` (0.82 ms every other tick) is now the largest dirty-mode cost: 15.8 M threads, each doing up to 9 scattered bitmap reads. Candidates: one thread per bitmap word, or folding the neighbor-dirty test into the bitmap words with shifts.
 - Tick A: lanes `tz` and `tz+1` share a source tile per `(lx,ly)` row, so `__shfl` could halve its 64-bit loads. It is already DRAM-bound, so the gain is limited.
 - The full `run_ncu.sh` before/after pass is not done yet. Use `VARIANTS="full tilemajor_full dirty tilemajor_dirty" ./run_ncu.sh`; the baseline `.ncu-repz` files already exist for `full`/`dirty`.
 
 ## Single row-major buffer (`MEEP_FEATURE_1WORLDBUF`)
+
+> **Update (2026-12-02):** this is now the default row-major model. The `1WORLDBUF` flag, the ping-pong build and `MEEP_WORLD_DOUBLE_BUFFER` are gone, `swapBuffers` exists only under `TILEMAJOR`, and `FEATURES=...,1WORLDBUF` is a compile error. The rest of this section is the historical record; "default" in the tables below means the removed ping-pong build.
 
 Built after the tile-major work, as a separate commit.
 - **Layout:** row-major padded storage, the same as default, but one buffer with tiles updated in place. Safe because a phase's tiles are disjoint, ticks are stream-ordered, and the renderer reads under `world_mutex` after `waitForTick`.

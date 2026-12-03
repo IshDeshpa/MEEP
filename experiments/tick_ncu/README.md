@@ -3,9 +3,9 @@
 Measures the production world ticker (`src/state/state.cu`) headless: the
 `worldTick()` loop from `src/main.cpp` with no window, renderer, or input thread,
 and an unpaced tick rate (0). Every tick runs
-`[DIRTY, even tick] updateActiveTiles → updateWorld → waitForTick → swapBuffers`.
+`[DIRTY, even tick] updateActiveTiles → updateWorld → waitForTick [→ swapBuffers, TILEMAJOR only]`.
 
-- **Host ms**: wall time of that whole sequence (launch, GPU work, sync, and swap).
+- **Host ms**: wall time of that whole sequence (launch, GPU work, sync, and the TILEMAJOR phase publish).
 - **GPU ms**: cudaEvent time on `world_tick_stream` around the kernel launches.
 - Statistics drop the first 4 ticks (one full partition × face cycle).
   `meets_30tps_p99` is `host_p99 ≤ 33.3 ms`.
@@ -44,10 +44,10 @@ Manage GPU Performance Counters → "Allow access to all users".
 
 ## Buffer-model comparison
 
-`bin/tick_bench_{default,1worldbuf,tilemajor}_{full,dirty}` are built like the binaries above. Add `1WORLDBUF` or `TILEMAJOR` to `FEATURES`, plus `DIRTY` for the `_dirty` variants. Choose binaries with `VARIANTS`; `run_timing.sh` also takes `SUMMARY`. `run_timing.sh` records the binary name in the `variant` column.
+`bin/tick_bench_{full,dirty}` are the default row-major model, updated in place. `bin/tick_bench_tilemajor_{full,dirty}` are built the same way with `TILEMAJOR` added to `FEATURES` (plus `DIRTY` for `_dirty`). Choose binaries with `VARIANTS`; `run_timing.sh` also takes `SUMMARY`, and records the binary name in the `variant` column. The old `default_*` (current/next ping-pong) and `1worldbuf_*` variants no longer exist: in-place row-major is now the default, and `FEATURES=...,1WORLDBUF` is a compile error.
 
 ```sh
-VARIANTS="default_full 1worldbuf_full tilemajor_full default_dirty 1worldbuf_dirty tilemajor_dirty" \
+VARIANTS="full tilemajor_full dirty tilemajor_dirty" \
   SUMMARY=results/timing_buffer_models.csv ./run_timing.sh
 ```
 
