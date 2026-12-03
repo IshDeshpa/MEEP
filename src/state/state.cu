@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <cassert>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -15,8 +16,26 @@
 #ifdef MEEP_FEATURE_DIRTY
 // One bitmap word per warp: __ballot_sync lanes must map onto aligned tile ids.
 static_assert(THREADS_PER_BLOCK > 0 && THREADS_PER_BLOCK % 32 == 0);
+
+// Division by a launch-invariant divisor without the ~25-instruction runtime
+// divide: q = (n * mul) >> shift, exact for every n < 2^31 (round-up method,
+// mul = ceil(2^(31+l) / d) with l = ceil(log2 d), so mul < 2^32).
+struct FastDiv {
+    uint32_t divisor, mul, shift;
+    FastDiv() = default;
+    explicit FastDiv(uint32_t d) : divisor(d) {
+        uint32_t l = 0;
+        while ((uint64_t{1} << l) < d) ++l;
+        shift = 31 + l;
+        mul = static_cast<uint32_t>(((uint64_t{1} << shift) + d - 1) / d);
+    }
+    __device__ __forceinline__ uint32_t div(uint32_t n) const {
+        return static_cast<uint32_t>((static_cast<uint64_t>(n) * mul) >> shift);
+    }
+};
+
 __global__ static void gatherActiveTiles(DeviceWorldView buffers, uint32_t tile_count,
-                                         uint32_t tile_phase);
+                                         uint32_t tile_phase, FastDiv div_z, FastDiv div_y);
 #endif
 // AGE builds pass the kernel one extra argument: whether this tick ages cells.
 #if MEEP_FEATURE_AGE
@@ -398,9 +417,13 @@ void WorldState::updateActiveTiles(std::size_t tick) {
     if (tile_count == 0)
         return;
 
-    const uint32_t blocks = 1 + (tile_count - 1) / THREADS_PER_BLOCK;
+    // FastDiv is exact only below 2^31.
+    assert(tile_count < (uint32_t{1} << 31));
+    const uint32_t words = 1 + (tile_count - 1) / 32; // One thread per bitmap word.
+    const uint32_t blocks = 1 + (words - 1) / THREADS_PER_BLOCK;
     gatherActiveTiles<<<blocks, THREADS_PER_BLOCK, 0, world_tick_stream>>>(
-        device_view, tile_count, tile_phase);
+        device_view, tile_count, tile_phase, FastDiv(device_view.tilesZ(tile_phase)),
+        FastDiv(device_view.tilesY(tile_phase)));
     CUDA_CHECK(cudaGetLastError()); // Same stream orders the following update.
 }
 
@@ -729,57 +752,84 @@ __device__ __forceinline__ static void tileCoords(uint32_t tile_id, uint32_t til
 }
 
 #ifdef MEEP_FEATURE_DIRTY
-// Change maps are read-only here; the next update may overwrite them.
-__device__ static bool gatherTileActivity(const uint32_t* own_dirty, const uint32_t* prev_dirty,
-                                          uint32_t tile_id, uint32_t tile_phase,
-                                          uint32_t tx, uint32_t ty, uint32_t tz,
-                                          uint32_t prev_tiles_x, uint32_t prev_tiles_y,
-                                          uint32_t prev_tiles_z) {
-    if (own_dirty[tile_id >> 5] & (1u << (tile_id & 31)))
-        return true;
-
-    // Phase 0 gathers {-1,0}, phase 1 {0,1} per axis; missing shell
-    // neighbors clamp to a valid one (duplicates are harmless).
-    const uint32_t back = tile_phase ^ 1; // 1 for phase 0, else 0.
-    const uint32_t stride_x = prev_tiles_y * prev_tiles_z;
-    const uint32_t stride_y = prev_tiles_z;
-    const uint32_t x0 = (tx >= back ? tx - back : 0u) * stride_x;
-    const uint32_t x1 = min(tx + tile_phase, prev_tiles_x - 1) * stride_x;
-    const uint32_t y0 = (ty >= back ? ty - back : 0u) * stride_y;
-    const uint32_t y1 = min(ty + tile_phase, prev_tiles_y - 1) * stride_y;
-    const uint32_t z0 = tz >= back ? tz - back : 0u;
-    const uint32_t z1 = min(tz + tile_phase, prev_tiles_z - 1);
-    const uint32_t neighbor_ids[8] = {
-        x0 + y0 + z0, x0 + y0 + z1,
-        x0 + y1 + z0, x0 + y1 + z1,
-        x1 + y0 + z0, x1 + y0 + z1,
-        x1 + y1 + z0, x1 + y1 + z1
-    };
-
-    #pragma unroll
-    for (unsigned i = 0; i < 8; ++i) {
-        const uint32_t id = neighbor_ids[i];
-        if (prev_dirty[id >> 5] & (1u << (id & 31)))
-            return true;
-    }
-    return false;
+// Bits [lo_z, hi_z] of previous-phase tile row prev_row (z fastest), returned
+// starting at bit 0; empty ranges give 0. At most 33 bits, so at most 2 words.
+__device__ __forceinline__ static uint64_t prevRowBits(const uint32_t* __restrict__ prev_dirty,
+                                                       uint32_t last_word, uint32_t row_bit,
+                                                       int32_t lo_z, int32_t hi_z) {
+    if (lo_z > hi_z) return 0;
+    const uint32_t first = row_bit + static_cast<uint32_t>(lo_z);
+    const uint32_t w = first >> 5;
+    const uint64_t pair = __ldg(&prev_dirty[w]) |
+                          (uint64_t{__ldg(&prev_dirty[min(w + 1, last_word)])} << 32);
+    const uint32_t len = static_cast<uint32_t>(hi_z - lo_z) + 1;
+    return (pair >> (first & 31)) & ((uint64_t{1} << len) - 1);
 }
 
+// One thread per active-bitmap word: computes the activity of 32 consecutive
+// tiles with word-wide bit operations instead of 32 threads testing 9 bits each.
+// A tile is active if it changed during its own phase's last pair, or if any of
+// the 8 previous-phase tiles overlapping it changed (phase 0 overlaps prev
+// tiles {t-1, t} per axis, phase 1 {t, t+1}; out-of-grid ones don't exist).
+// Along z those neighbors are adjacent bits of one previous-phase row, so each
+// of the 4 (x, y) neighbor rows contributes `bits | bits >> 1` over the window.
+// Change maps are read-only here; the next update may overwrite them.
 __global__ static void gatherActiveTiles(DeviceWorldView buffers, uint32_t tile_count,
-                                         uint32_t tile_phase) {
-    const uint32_t tile_id = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tile_id >= tile_count) return;
-    uint32_t tx, ty, tz;
-    tileCoords(tile_id, buffers.tilesY(tile_phase), buffers.tilesZ(tile_phase), tx, ty, tz);
+                                         uint32_t tile_phase, FastDiv div_z, FastDiv div_y) {
+    const uint32_t word = blockIdx.x * blockDim.x + threadIdx.x;
+    const uint32_t first_tile = word * 32;
+    if (first_tile >= tile_count) return;
+    const uint32_t* __restrict__ own_dirty =
+        tile_phase == 0 ? buffers.phase0_dirty_next : buffers.phase1_dirty_next;
+    const uint32_t* __restrict__ prev_dirty =
+        tile_phase == 0 ? buffers.phase1_dirty_next : buffers.phase0_dirty_next;
     const uint32_t prev_phase = tile_phase ^ 1;
-    const bool active = gatherTileActivity(
-        tile_phase == 0 ? buffers.phase0_dirty_next : buffers.phase1_dirty_next,
-        tile_phase == 0 ? buffers.phase1_dirty_next : buffers.phase0_dirty_next,
-        tile_id, tile_phase, tx, ty, tz, buffers.tilesX(prev_phase),
-        buffers.tilesY(prev_phase), buffers.tilesZ(prev_phase));
-    const unsigned ballot = __ballot_sync(0xffffffffu, active);
-    if ((threadIdx.x & 31u) == 0)
-        buffers.active[tile_id >> 5] = ballot;
+    const int32_t back = static_cast<int32_t>(prev_phase); // 1 for phase 0, else 0.
+    const int32_t ptx = static_cast<int32_t>(buffers.tilesX(prev_phase));
+    const int32_t pty = static_cast<int32_t>(buffers.tilesY(prev_phase));
+    const int32_t ptz = static_cast<int32_t>(buffers.tilesZ(prev_phase));
+    const uint32_t last_word = (buffers.tileCount(prev_phase) - 1) >> 5;
+    const uint32_t valid = min(32u, tile_count - first_tile);
+
+    // Tile coordinates of the word's first tile; later rows are reached by stepping.
+    const uint32_t row = div_z.div(first_tile);
+    uint32_t tz0 = first_tile - row * div_z.divisor;
+    int32_t tx = static_cast<int32_t>(div_y.div(row));
+    int32_t ty = static_cast<int32_t>(row - static_cast<uint32_t>(tx) * div_y.divisor);
+
+    uint32_t active = __ldg(&own_dirty[word]);
+    for (uint32_t bit = 0; bit < valid;) {
+        // Segment: tiles [tz0, tz0 + len) of row (tx, ty).
+        const uint32_t len = min(valid - bit, div_z.divisor - tz0);
+        // Window of previous-phase z: [tz0 - back, tz0 - back + len].
+        const int32_t base = static_cast<int32_t>(tz0) - back;
+        const int32_t lo_z = max(base, 0);
+        const int32_t hi_z = min(base + static_cast<int32_t>(len), ptz - 1);
+        uint64_t window = 0;
+        #pragma unroll
+        for (int32_t dx = 0; dx < 2; ++dx) {
+            const int32_t px = tx - back + dx;
+            #pragma unroll
+            for (int32_t dy = 0; dy < 2; ++dy) {
+                const int32_t py = ty - back + dy;
+                if (px >= 0 && px < ptx && py >= 0 && py < pty)
+                    window |= prevRowBits(prev_dirty, last_word,
+                                          static_cast<uint32_t>(px * pty + py) * ptz, lo_z, hi_z);
+            }
+        }
+        window <<= lo_z - base; // Bit i now holds previous-phase z = base + i.
+        const uint32_t seg = static_cast<uint32_t>(window | (window >> 1)) &
+                             (0xffffffffu >> (32 - len));
+        active |= seg << bit;
+        bit += len;
+        tz0 = 0;
+        if (++ty == static_cast<int32_t>(div_y.divisor)) {
+            ty = 0;
+            ++tx;
+        }
+    }
+    // Bits past the last tile stay clear (the change map's tail may be set).
+    buffers.active[word] = active & (0xffffffffu >> (32 - valid));
 }
 #endif
 
