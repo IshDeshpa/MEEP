@@ -47,7 +47,11 @@ space := $(empty) $(empty)
 comma := ,
 hash := \#
 
-FEATURE_LIST := $(sort $(subst $(comma),$(space),$(FEATURES)))
+FEATURE_LIST := $(sort \
+    $(filter-out age sym prob AGE SYM PROB,$(subst $(comma),$(space),$(FEATURES))) \
+    $(if $(filter age AGE,$(subst $(comma),$(space),$(FEATURES))),AGE) \
+    $(if $(filter sym SYM,$(subst $(comma),$(space),$(FEATURES))),SYMMETRY) \
+    $(if $(filter prob PROB,$(subst $(comma),$(space),$(FEATURES))),PROBABILITY))
 FEATURE_FLAGS := $(addsuffix =1,$(addprefix -DMEEP_FEATURE_,$(FEATURE_LIST)))
 
 # Simulation features select the generator arguments and LUT filename.
