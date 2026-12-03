@@ -275,7 +275,12 @@ def diagonalFlow(elems, moved, origins=None):
         if outputs[straight] == Elem.AIR:
             continue
         # no diagonal space
-        if outputs[diagonal] != Elem.AIR:
+        if outputs[source] in liquids:
+            if outputs[diagonal] not in (
+                Elem.AIR, Elem.HOTAIR, Elem.STEAM
+            ):
+                continue
+        elif outputs[diagonal] != Elem.AIR:
             continue
 
         outputs[source], outputs[diagonal] = (
