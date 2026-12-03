@@ -108,7 +108,10 @@ rules = {
         Elem.WATER: Elem.AIR, Elem.ICE: Elem.AIR
     },
     Elem.ACID: {
-        Elem.EXPLOSION: Elem.AIR, Elem.BOMB: Elem.AIR,
+        Elem.EXPLOSION: Elem.AIR, Elem.BOMB: Elem.AIR, 
+        Elem.WATER: Elem.AIR, Elem.EARTH: Elem.AIR,
+        Elem.SAND: Elem.AIR, Elem.NATURE: Elem.AIR,
+        Elem.ICE: Elem.AIR, Elem.HOTAIR: Elem.AIR,
         Elem.FIRE: Elem.STEAM, Elem.LAVA: Elem.STEAM
     },
     Elem.ICE: {
@@ -158,9 +161,9 @@ FACE_ELEMENT_MASK = (1 << FACE_ELEMENT_BITS) - 1
 # these are chances for choosing A while the remaining prob would choose B
 PROBABILITY_BITS = 2
 
-# Thresholds out of 8: 1/8, 2/8, 4/8, 6/8.
-PROBABILITY_SCALE = 8
-PROBABILITY_THRESHOLDS = (1, 2, 4, 6)
+
+PROBABILITY_SCALE = 64
+PROBABILITY_THRESHOLDS = (1, 4, 16, 32) 
 
 assert len(PROBABILITY_THRESHOLDS) == (1 << PROBABILITY_BITS)
 
@@ -332,19 +335,19 @@ def horizontalFlow(elems, origins=None):
 def liquidSpread(elems, moved, origins=None):
     outputs = elems.copy()
     has_moved = moved.copy()
-    water = properties[Elem.WATER]
+    liquids = (Elem.WATER, Elem.ACID)
 
     for left, right in ((0, 1), (2, 3)):
         if has_moved[left] or has_moved[right]:
             continue
 
         if (
-            outputs[left] == Elem.WATER
+            outputs[left] in liquids
             and outputs[right] == Elem.AIR
         ):
             source, destination = left, right
         elif (
-            outputs[right] == Elem.WATER
+            outputs[right] in liquids
             and outputs[left] == Elem.AIR
         ):
             source, destination = right, left
@@ -359,7 +362,7 @@ def liquidSpread(elems, moved, origins=None):
 
             if (
                 support["movable"]
-                and water["density"] > support["density"]
+                and properties[outputs[source]]["density"] > support["density"]
             ):
                 continue
 
@@ -392,7 +395,7 @@ def fireRise(elems, moved, origins=None):
         if outputs[top] not in (Elem.AIR, Elem.HOTAIR):
             continue
 
-                # Prevent diagonal movement across two blocked corners.
+        # Prevent diagonal movement across two blocked corners.
         if (top ^ bottom) == 3:
             passable = (Elem.AIR, Elem.HOTAIR, Elem.FIRE)
             if (outputs[bottom ^ 1] not in passable
@@ -490,20 +493,28 @@ neighbours = (
     (1,2)
 )
 
+SLOW_REACTION_PAIRS = {
+    frozenset((Elem.WATER, Elem.EARTH)),
+    frozenset((Elem.ACID, Elem.EARTH)),
+    frozenset((Elem.ACID, Elem.NATURE)),
+    frozenset((Elem.ACID, Elem.ICE)),
+    frozenset((Elem.NATURE, Elem.FIRE)),
+    frozenset((Elem.NATURE, Elem.LAVA)),
+}
 
 
-
-def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=True, flame_tips=False, flame_rise=False, explosion_scatter=False):
+def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=True, 
+             flame_tips=False, flame_rise=False, explosion_scatter=False, slow_reactions=True):
     original = decodeTile(tile)
 
     origins = list(range(len(original)))
     current = original.copy()
     moved = [False] * len(original)
 
-    if movement:
-        if drift:
-            current, moved = horizontalFlow(current, origins)
+    if drift:
+        current, moved = horizontalFlow(current, origins)
 
+    if movement:
         current, moved = applyGravity(current, origins, moved)
         current, moved = diagonalFlow(current, moved, origins)
         current, moved = liquidSpread(current, moved, origins)
@@ -534,6 +545,9 @@ def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=Tru
 
             # Skip the entire reaction, preserving both cells and ages.
             if not nature_growth and ((g_original[i] == Elem.WATER and g_original[j] == Elem.EARTH) or (g_original[i] == Elem.EARTH and g_original[j] == Elem.WATER)):
+                continue
+
+            if not slow_reactions and frozenset((g_original[i], g_original[j])) in SLOW_REACTION_PAIRS:
                 continue
             
             result_i = react(g_original[i], g_original[j])
@@ -817,6 +831,7 @@ def generateProbabilityLUT(with_age=False):
             flame_tips=False,
             flame_rise=False,
             explosion_scatter=False,
+            slow_reactions=False
         )
 
         alternative = evalTile(
@@ -827,6 +842,7 @@ def generateProbabilityLUT(with_age=False):
             flame_tips=True,
             flame_rise=True,
             explosion_scatter=True,
+            slow_reactions=True
         )
 
         if with_age:
@@ -835,19 +851,20 @@ def generateProbabilityLUT(with_age=False):
 
         elements = decodeTile(tile)
 
-        slow_alternative = (
-            Elem.FIRE in elements
-            or (
-                Elem.WATER in elements
-                and Elem.EARTH in elements
-            )
+        present = set(elements)
+
+        has_slow_reaction = any(
+            pair <= present for pair in SLOW_REACTION_PAIRS
         )
 
-        if slow_alternative:
-            # 12.5% alternative, 87.5% normal.
+        if has_slow_reaction:
+            # Alternative: 1/64 ≈ 1.56%.
             entries.append((alternative, normal, 0b00))
+        elif Elem.FIRE in present:
+            # Alternative: 4/64 = 6.25%.
+            entries.append((alternative, normal, 0b01))
         else:
-            # 25% alternative, 75% normal.
+            # Normal: 75%; alternative: 25%.
             entries.append((normal, alternative, 0b11))
 
     return entries

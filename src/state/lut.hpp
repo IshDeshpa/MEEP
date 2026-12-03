@@ -90,7 +90,7 @@ MEEP_DEVICE std::uint32_t lifecycleEntries4(std::uint32_t elements);
 #if MEEP_FEATURE_PROBABILITY
 
 inline constexpr unsigned PROBABILITY_BITS = 2;
-inline constexpr unsigned PROBABILITY_SCALE = 8;
+inline constexpr unsigned PROBABILITY_SCALE = 64;
 inline constexpr unsigned PROBABILITY_HEADER_BYTES = 16;
 
 // Each outcome contains elements and, optionally, age origins.

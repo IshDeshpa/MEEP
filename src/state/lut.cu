@@ -40,7 +40,7 @@ LUT::LUT(const char* f) : d_lut(nullptr), d_age_lut(nullptr), symmetry(false), a
                 static_cast<unsigned char>(entries >> 8),
                 static_cast<unsigned char>(entries >> 16),
                 static_cast<unsigned char>(entries >> 24),
-                1, 2, 4, 6                     // Thresholds out of 8.
+                1, 4, 16, 32  // Thresholds out of 64.                  
             };
 
         constexpr std::size_t payload_bytes =
@@ -390,7 +390,7 @@ AgeLUTEntry DeviceLUTView::lookupProbability(
         ((1u << PROBABILITY_BITS) - 1u));
 
     // Threshold bytes: 1, 2, 4, 6 out of 8.
-    constexpr std::uint32_t thresholds = 0x06040201u;
+    constexpr std::uint32_t thresholds = 0x20100401u;
 
     const unsigned threshold =
         (thresholds >> (8 * code)) & 0xFFu;
@@ -483,7 +483,7 @@ struct LifecycleRule {
     std::uint8_t element, next, lifetime, probability;
 };
 constexpr LifecycleRule LIFECYCLE_RULES[] = {
-    {3 /* LAVA */,      2 /* EARTH */, 15, 3},
+    {3 /* LAVA */,      2 /* EARTH */, 15, 1},
     {5 /* STEAM */,     1 /* WATER */,  8, 1},
     {6 /* FIRE */,      9 /* HOTAIR */, 4, 2},
     {8 /* ICE */,       1 /* WATER */, 15, 1},

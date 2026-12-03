@@ -5,8 +5,8 @@
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
 #endif
-#include <GLFW/glfw3.h>
 
+#include <GLFW/glfw3.h>
 #include "imgui.h"
 
 #include <array>
@@ -26,17 +26,25 @@ class RendererGL;
 
 class GameWindow {
 public:
-  static GameWindow &instance();
+  static GameWindow& instance();
 
-  GameWindow(const GameWindow &) = delete;
-  GameWindow &operator=(const GameWindow &) = delete;
+  GameWindow(const GameWindow&) = delete;
+  GameWindow& operator=(const GameWindow&) = delete;
 
   void initGL();
   void shutdownGL();
+
   void bindFramebuffer();
   void updateFrameSize();
-  std::pair<int, int> frameSize() const { return {frame_width, frame_height}; }
-  void present(RendererGL &renderer, double render_tps);
+
+  std::pair<int, int> frameSize() const {
+    return {frame_width, frame_height};
+  }
+
+  void present(
+      RendererGL& renderer,
+      double render_tps
+  );
 
   bool isGLContextCurrent() const;
 
@@ -52,8 +60,6 @@ public:
     return color_buffer;
   }
 
-  // Kept for compatibility with the renderer's pixel-packing code.
-  // Native Windows presentation does not need pixel packing.
   std::array<GLuint, 3> colorBits() const {
     return {8, 8, 8};
   }
@@ -67,47 +73,75 @@ public:
   static bool isPressed(
       char c,
       const std::bitset<256>& state,
-      bool shift = false);
+      bool shift = false
+  );
 
-  // Configure on the main thread before entering the event loop.
-  void setMouseMode(bool raw, bool center) { raw_mouse_motion = raw; center_mouse = center; }
+  void setMouseMode(bool raw, bool center) {
+    raw_mouse_motion = raw;
+    center_mouse = center;
+  }
+
   void join();
 
   std::pair<double, double> consumeMouseMove();
   std::pair<bool, bool> consumeMouseClicks();
+  int consumeScroll();
 
-  template<typename T>
-    requires (std::integral<T> || std::floating_point<T>) &&
-             (!std::same_as<T, bool>)
-  void initSlider(
-      T &value,
-      T min,
-      T max,
-      std::string label = "Value") {
+  void setSelectedMaterial(int id) {
+    selected_material.store(id);
+  }
 
-    addSlider([&value, min, max, label = std::move(label)] {
-      ImGui::SliderScalar(
-          label.c_str(), sliderType<T>(), &value, &min, &max);
-    });
+  // Pass string literals: the pointer is shared with the render thread.
+  void setPlacementStatus(const char* message) {
+    placement_status.store(message);
   }
 
   template<typename T>
     requires (std::integral<T> || std::floating_point<T>) &&
              (!std::same_as<T, bool>)
   void initSlider(
-      std::atomic<T> &value,
+      T& value,
       T min,
       T max,
-      std::string label = "Value") {
+      std::string label = "Value"
+  ) {
+    addSlider(
+        [&value, min, max, label = std::move(label)] {
+          ImGui::SliderScalar(
+              label.c_str(),
+              sliderType<T>(),
+              &value,
+              &min,
+              &max
+          );
+        }
+    );
+  }
 
-    addSlider([&value, min, max, label = std::move(label)] {
-      T current = value.load();
+  template<typename T>
+    requires (std::integral<T> || std::floating_point<T>) &&
+             (!std::same_as<T, bool>)
+  void initSlider(
+      std::atomic<T>& value,
+      T min,
+      T max,
+      std::string label = "Value"
+  ) {
+    addSlider(
+        [&value, min, max, label = std::move(label)] {
+          T current = value.load();
 
-      if (ImGui::SliderScalar(
-              label.c_str(), sliderType<T>(), &current, &min, &max)) {
-        value.store(current);
-      }
-    });
+          if (ImGui::SliderScalar(
+                  label.c_str(),
+                  sliderType<T>(),
+                  &current,
+                  &min,
+                  &max
+              )) {
+            value.store(current);
+          }
+        }
+    );
   }
 
 private:
@@ -132,31 +166,54 @@ private:
 
       if constexpr (sizeof(T) == 1) {
         return std::is_signed_v<T>
-            ? ImGuiDataType_S8 : ImGuiDataType_U8;
+            ? ImGuiDataType_S8
+            : ImGuiDataType_U8;
       } else if constexpr (sizeof(T) == 2) {
         return std::is_signed_v<T>
-            ? ImGuiDataType_S16 : ImGuiDataType_U16;
+            ? ImGuiDataType_S16
+            : ImGuiDataType_U16;
       } else if constexpr (sizeof(T) == 4) {
         return std::is_signed_v<T>
-            ? ImGuiDataType_S32 : ImGuiDataType_U32;
+            ? ImGuiDataType_S32
+            : ImGuiDataType_U32;
       } else {
         static_assert(sizeof(T) == 8);
+
         return std::is_signed_v<T>
-            ? ImGuiDataType_S64 : ImGuiDataType_U64;
+            ? ImGuiDataType_S64
+            : ImGuiDataType_U64;
       }
     }
   }
 
-  static GameWindow &from(GLFWwindow *window);
+  static GameWindow& from(GLFWwindow* window);
   static int keySlot(int key);
 
-  static void keyCallback(GLFWwindow *, int, int, int, int);
-  static void cursorCallback(GLFWwindow *, double, double);
-  static void buttonCallback(GLFWwindow *, int, int, int);
-  static void focusCallback(GLFWwindow *, int);
-  static void framebufferCallback(GLFWwindow *, int, int);
+  static void keyCallback(
+      GLFWwindow*, int, int, int, int
+  );
 
-  GLFWwindow *window = nullptr;
+  static void cursorCallback(
+      GLFWwindow*, double, double
+  );
+
+  static void buttonCallback(
+      GLFWwindow*, int, int, int
+  );
+
+  static void scrollCallback(
+      GLFWwindow*, double, double
+  );
+
+  static void focusCallback(
+      GLFWwindow*, int
+  );
+
+  static void framebufferCallback(
+      GLFWwindow*, int, int
+  );
+
+  GLFWwindow* window = nullptr;
 
   bool cuda_gl_interop = false;
   bool gl_initialized = false;
@@ -169,14 +226,14 @@ private:
 
   int frame_width = 0;
   int frame_height = 0;
+
   std::atomic<int> framebuffer_width{0};
   std::atomic<int> framebuffer_height{0};
 
-  // Only the main thread accesses cursor bookkeeping.
   bool raw_mouse_motion = true;
   bool center_mouse = false;
   bool recentring_mouse = false;
-  // Written by the event thread, read by the render thread.
+
   std::atomic<bool> captured{false};
   bool have_cursor = false;
 
@@ -185,6 +242,14 @@ private:
 
   std::mutex input_mutex;
   std::bitset<256> held_keys;
+
+  std::atomic<int> selected_material{1};
+
+  std::atomic<const char*> placement_status{
+      "Scroll: select | Left click: place"
+  };
+
+  double pending_scroll = 0;
 
   std::pair<double, double> pending_move{0, 0};
   std::pair<bool, bool> pending_clicks{false, false};
@@ -197,7 +262,8 @@ private:
 
   struct UIEvent {
     UIEventType type;
-    float x, y;
+    float x;
+    float y;
     int button;
     bool down;
   };

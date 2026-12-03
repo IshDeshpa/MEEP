@@ -7,6 +7,7 @@
 #include "imgui_impl_opengl3.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 
@@ -18,30 +19,45 @@
 #define MEEP_SWAP_INTERVAL 1
 #endif
 
-GameWindow &GameWindow::instance() {
+GameWindow& GameWindow::instance() {
   static GameWindow instance;
   return instance;
 }
 
-GameWindow &GameWindow::from(GLFWwindow *w) {
-  return *static_cast<GameWindow *>(
-      glfwGetWindowUserPointer(w));
+GameWindow& GameWindow::from(GLFWwindow* w) {
+  return *static_cast<GameWindow*>(
+      glfwGetWindowUserPointer(w)
+  );
 }
 
 GameWindow::GameWindow() {
-  glfwSetErrorCallback([](int code, const char *message) {
-    std::fprintf(stderr, "GLFW error %d: %s\n", code, message);
-  });
+  glfwSetErrorCallback(
+      [](int code, const char* message) {
+        std::fprintf(
+            stderr,
+            "GLFW error %d: %s\n",
+            code,
+            message
+        );
+      }
+  );
 
-  if (!glfwInit()) {
+  if (!glfwInit())
     throw std::runtime_error("Unable to initialize GLFW");
-  }
 
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+
   glfwWindowHint(
-      GLFW_CONTEXT_CREATION_API, GLFW_NATIVE_CONTEXT_API);
+      GLFW_OPENGL_PROFILE,
+      GLFW_OPENGL_CORE_PROFILE
+  );
+
+  glfwWindowHint(
+      GLFW_CONTEXT_CREATION_API,
+      GLFW_NATIVE_CONTEXT_API
+  );
+
   glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
 
   window = glfwCreateWindow(
@@ -49,95 +65,129 @@ GameWindow::GameWindow() {
       SCREEN_HEIGHT,
       "Powder Game 3D",
       nullptr,
-      nullptr);
+      nullptr
+  );
 
   if (!window) {
     glfwTerminate();
+
     throw std::runtime_error(
-        "Unable to create native OpenGL 3.3 window");
+        "Unable to create native OpenGL 3.3 window"
+    );
   }
 
   glfwSetWindowUserPointer(window, this);
   glfwSetKeyCallback(window, keyCallback);
   glfwSetCursorPosCallback(window, cursorCallback);
   glfwSetMouseButtonCallback(window, buttonCallback);
+  glfwSetScrollCallback(window, scrollCallback);
   glfwSetWindowFocusCallback(window, focusCallback);
-  glfwSetFramebufferSizeCallback(window, framebufferCallback);
 
-  int width, height;
+  glfwSetFramebufferSizeCallback(
+      window,
+      framebufferCallback
+  );
+
+  int width;
+  int height;
+
   glfwGetFramebufferSize(window, &width, &height);
 
   framebuffer_width.store(width);
   framebuffer_height.store(height);
-
-  // The context is made current by initGL() on the render thread.
 }
 
 GameWindow::~GameWindow() {
-  // main.cpp stops and joins the rendering thread before destruction.
   releaseInput();
   glfwDestroyWindow(window);
   glfwTerminate();
 }
 
 int GameWindow::keySlot(int key) {
-  // GLFW shift key values exceed our 256-bit snapshot.
-  if (key == GLFW_KEY_LEFT_SHIFT) return 16;
-  if (key == GLFW_KEY_RIGHT_SHIFT) return 17;
+  if (key == GLFW_KEY_LEFT_SHIFT)
+    return 16;
 
-  if (key == GLFW_KEY_LEFT_CONTROL) return 18;
-  if (key == GLFW_KEY_RIGHT_CONTROL) return 19;
+  if (key == GLFW_KEY_RIGHT_SHIFT)
+    return 17;
+
+  if (key == GLFW_KEY_LEFT_CONTROL)
+    return 18;
+
+  if (key == GLFW_KEY_RIGHT_CONTROL)
+    return 19;
 
   return key >= 0 && key < 256 ? key : -1;
 }
 
 void GameWindow::keyCallback(
-    GLFWwindow *w, int key, int, int action, int) {
+    GLFWwindow* w,
+    int key,
+    int,
+    int action,
+    int
+) {
+  auto& self = from(w);
 
-  auto &self = from(w);
-
-  if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
+  if (
+      key == GLFW_KEY_ESCAPE &&
+      action == GLFW_PRESS
+  ) {
     self.releaseInput();
     return;
   }
 
   const int slot = keySlot(key);
-  if (slot < 0) return;
+
+  if (slot < 0)
+    return;
 
   std::lock_guard lock(self.input_mutex);
 
-  if (action == GLFW_RELEASE) {
+  if (action == GLFW_RELEASE)
     self.held_keys.reset(slot);
-  } else if (self.captured) {
+  else if (self.captured)
     self.held_keys.set(slot);
-  }
 }
 
 void GameWindow::cursorCallback(
-    GLFWwindow *w, double x, double y) {
-
-  auto &self = from(w);
+    GLFWwindow* w,
+    double x,
+    double y
+) {
+  auto& self = from(w);
 
   if (self.captured) {
-    if (self.recentring_mouse) return;
+    if (self.recentring_mouse)
+      return;
+
     if (self.center_mouse) {
-      int width, height;
+      int width;
+      int height;
+
       glfwGetWindowSize(w, &width, &height);
-      if (width <= 0 || height <= 0) return;
+
+      if (width <= 0 || height <= 0)
+        return;
+
       const double center_x = width / 2;
       const double center_y = height / 2;
+
       {
         std::lock_guard lock(self.input_mutex);
+
         self.pending_move.first += x - center_x;
         self.pending_move.second += y - center_y;
       }
+
       if (x != center_x || y != center_y) {
         self.recentring_mouse = true;
         glfwSetCursorPos(w, center_x, center_y);
         self.recentring_mouse = false;
       }
+
       return;
     }
+
     if (self.have_cursor) {
       std::lock_guard lock(self.input_mutex);
 
@@ -149,10 +199,23 @@ void GameWindow::cursorCallback(
     self.last_y = y;
     self.have_cursor = true;
   } else {
-    int width, height;
+    int width;
+    int height;
+
     glfwGetWindowSize(w, &width, &height);
-    if (width > 0) x *= static_cast<double>(self.framebuffer_width.load()) / width;
-    if (height > 0) y *= static_cast<double>(self.framebuffer_height.load()) / height;
+
+    if (width > 0) {
+      x *= static_cast<double>(
+          self.framebuffer_width.load()
+      ) / width;
+    }
+
+    if (height > 0) {
+      y *= static_cast<double>(
+          self.framebuffer_height.load()
+      ) / height;
+    }
+
     std::lock_guard lock(self.ui_mutex);
 
     self.ui_events.push_back({
@@ -166,17 +229,35 @@ void GameWindow::cursorCallback(
 }
 
 void GameWindow::buttonCallback(
-    GLFWwindow *w, int button, int action, int) {
-
-  auto &self = from(w);
+    GLFWwindow* w,
+    int button,
+    int action,
+    int
+) {
+  auto& self = from(w);
 
   if (!self.captured) {
-    double x, y;
+    double x;
+    double y;
+
     glfwGetCursorPos(w, &x, &y);
-    int width, height;
+
+    int width;
+    int height;
+
     glfwGetWindowSize(w, &width, &height);
-    if (width > 0) x *= static_cast<double>(self.framebuffer_width.load()) / width;
-    if (height > 0) y *= static_cast<double>(self.framebuffer_height.load()) / height;
+
+    if (width > 0) {
+      x *= static_cast<double>(
+          self.framebuffer_width.load()
+      ) / width;
+    }
+
+    if (height > 0) {
+      y *= static_cast<double>(
+          self.framebuffer_height.load()
+      ) / height;
+    }
 
     const bool over_ui =
         x >= self.ui_left.load() &&
@@ -184,9 +265,11 @@ void GameWindow::buttonCallback(
         y >= self.ui_top.load() &&
         y < self.ui_bottom.load();
 
-    if (button == GLFW_MOUSE_BUTTON_LEFT &&
+    if (
+        button == GLFW_MOUSE_BUTTON_LEFT &&
         action == GLFW_PRESS &&
-        !over_ui) {
+        !over_ui
+    ) {
       self.grabInput();
       return;
     }
@@ -205,34 +288,70 @@ void GameWindow::buttonCallback(
   } else if (action == GLFW_PRESS) {
     std::lock_guard lock(self.input_mutex);
 
-    if (button == GLFW_MOUSE_BUTTON_LEFT) {
+    if (button == GLFW_MOUSE_BUTTON_LEFT)
       self.pending_clicks.first = true;
-    }
 
-    if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+    if (button == GLFW_MOUSE_BUTTON_RIGHT)
       self.pending_clicks.second = true;
-    }
   }
 }
 
-void GameWindow::focusCallback(GLFWwindow *w, int focused) {
-  auto &self = from(w);
+void GameWindow::scrollCallback(
+    GLFWwindow* w,
+    double,
+    double y
+) {
+  auto& self = from(w);
 
-  if (!focused) {
+  if (!self.captured || !std::isfinite(y))
+    return;
+
+  std::lock_guard lock(self.input_mutex);
+
+  self.pending_scroll = std::clamp(
+      self.pending_scroll + y,
+      -1000.0,
+      1000.0
+  );
+}
+
+int GameWindow::consumeScroll() {
+  std::lock_guard lock(input_mutex);
+
+  const int steps =
+      static_cast<int>(pending_scroll);
+
+  pending_scroll -= steps;
+
+  return steps;
+}
+
+void GameWindow::focusCallback(
+    GLFWwindow* w,
+    int focused
+) {
+  auto& self = from(w);
+
+  if (!focused)
     self.releaseInput();
-  }
 
   std::lock_guard lock(self.ui_mutex);
 
   self.ui_events.push_back({
-      UIEventType::Focus, 0, 0, 0, focused != 0
+      UIEventType::Focus,
+      0,
+      0,
+      0,
+      focused != 0
   });
 }
 
 void GameWindow::framebufferCallback(
-    GLFWwindow *w, int width, int height) {
-
-  auto &self = from(w);
+    GLFWwindow* w,
+    int width,
+    int height
+) {
+  auto& self = from(w);
 
   self.framebuffer_width.store(width);
   self.framebuffer_height.store(height);
@@ -241,26 +360,42 @@ void GameWindow::framebufferCallback(
 bool GameWindow::grabInput() {
   have_cursor = false;
 
-  // Remote desktops can inject absolute pointer events that interact badly
-  // with disabled-cursor recentering. Keep normal coordinates in that mode.
-  glfwSetInputMode(window, GLFW_CURSOR,
-                   raw_mouse_motion ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_HIDDEN);
+  glfwSetInputMode(
+      window,
+      GLFW_CURSOR,
+      raw_mouse_motion
+          ? GLFW_CURSOR_DISABLED
+          : GLFW_CURSOR_HIDDEN
+  );
 
   if (glfwRawMouseMotionSupported()) {
     glfwSetInputMode(
-        window, GLFW_RAW_MOUSE_MOTION, raw_mouse_motion ? GLFW_TRUE : GLFW_FALSE);
+        window,
+        GLFW_RAW_MOUSE_MOTION,
+        raw_mouse_motion ? GLFW_TRUE : GLFW_FALSE
+    );
   }
 
   glfwGetCursorPos(window, &last_x, &last_y);
 
   have_cursor = true;
   captured = true;
+
   if (center_mouse) {
-    int width, height;
+    int width;
+    int height;
+
     glfwGetWindowSize(window, &width, &height);
+
     if (width > 0 && height > 0) {
       recentring_mouse = true;
-      glfwSetCursorPos(window, width / 2, height / 2);
+
+      glfwSetCursorPos(
+          window,
+          width / 2,
+          height / 2
+      );
+
       recentring_mouse = false;
     }
   }
@@ -272,24 +407,37 @@ void GameWindow::releaseInput() {
   captured = false;
   have_cursor = false;
 
-  glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+  glfwSetInputMode(
+      window,
+      GLFW_CURSOR,
+      GLFW_CURSOR_NORMAL
+  );
 
   {
     std::lock_guard lock(input_mutex);
 
     held_keys.reset();
     pending_move = {0, 0};
+    pending_scroll = 0;
     pending_clicks = {false, false};
   }
 
   std::lock_guard lock(ui_mutex);
 
   ui_events.push_back({
-      UIEventType::Button, 0, 0, 0, false
+      UIEventType::Button,
+      0,
+      0,
+      0,
+      false
   });
 
   ui_events.push_back({
-      UIEventType::Button, 0, 0, 1, false
+      UIEventType::Button,
+      0,
+      0,
+      1,
+      false
   });
 }
 
@@ -301,46 +449,54 @@ std::bitset<256> GameWindow::pressedKeys() {
 bool GameWindow::isPressed(
     char c,
     const std::bitset<256>& state,
-    bool shift) {
-
+    bool shift
+) {
   int key = static_cast<unsigned char>(c);
 
-  if (key >= 'a' && key <= 'z') {
+  if (key >= 'a' && key <= 'z')
     key -= 'a' - 'A';
-  }
 
   return state.test(key) &&
          (!shift || state.test(16) || state.test(17));
 }
 
-std::pair<double, double> GameWindow::consumeMouseMove() {
+std::pair<double, double>
+GameWindow::consumeMouseMove() {
   std::lock_guard lock(input_mutex);
-  return std::exchange(pending_move, {0.0, 0.0});
+
+  return std::exchange(
+      pending_move,
+      {0.0, 0.0}
+  );
 }
 
-std::pair<bool, bool> GameWindow::consumeMouseClicks() {
+std::pair<bool, bool>
+GameWindow::consumeMouseClicks() {
   std::lock_guard lock(input_mutex);
-  return std::exchange(pending_clicks, {false, false});
+
+  return std::exchange(
+      pending_clicks,
+      {false, false}
+  );
 }
 
 void GameWindow::join() {
-  while (!glfwWindowShouldClose(window)) {
+  while (!glfwWindowShouldClose(window))
     glfwWaitEventsTimeout(0.05);
-  }
 
   releaseInput();
 }
 
 void GameWindow::initGL() {
-  if (gl_initialized) {
+  if (gl_initialized)
     throw std::runtime_error("OpenGL is already initialized");
-  }
 
   glfwMakeContextCurrent(window);
 
   if (!isGLContextCurrent()) {
     throw std::runtime_error(
-        "Unable to activate OpenGL context");
+        "Unable to activate OpenGL context"
+    );
   }
 
   bool imgui_created = false;
@@ -353,13 +509,14 @@ void GameWindow::initGL() {
 
     if (status != GLEW_OK) {
       throw std::runtime_error(
-          reinterpret_cast<const char *>(
-              glewGetErrorString(status)));
+          reinterpret_cast<const char*>(
+              glewGetErrorString(status)
+          )
+      );
     }
 
-    if (!GLEW_VERSION_3_3) {
+    if (!GLEW_VERSION_3_3)
       throw std::runtime_error("OpenGL 3.3 is unavailable");
-    }
 
     glGetError();
     glfwSwapInterval(MEEP_SWAP_INTERVAL);
@@ -368,7 +525,8 @@ void GameWindow::initGL() {
 
     if (cudaGetDevice(&cuda_device) != cudaSuccess) {
       throw std::runtime_error(
-          "Unable to query CUDA device");
+          "Unable to query CUDA device"
+      );
     }
 
     cuda_gl_interop = false;
@@ -378,13 +536,16 @@ void GameWindow::initGL() {
     int devices[32];
 
     const auto device_status = cudaGLGetDevices(
-        &count, devices, 32, cudaGLDeviceListAll);
+        &count,
+        devices,
+        32,
+        cudaGLDeviceListAll
+    );
 
     if (device_status == cudaSuccess) {
       for (unsigned i = 0; i < count && i < 32; ++i) {
-        if (devices[i] == cuda_device) {
+        if (devices[i] == cuda_device)
           cuda_gl_interop = true;
-        }
       }
     } else {
       cudaGetLastError();
@@ -392,15 +553,24 @@ void GameWindow::initGL() {
 
     if (cuda_gl_interop) {
       GLuint probe = 0;
-      cudaGraphicsResource *resource = nullptr;
+      cudaGraphicsResource* resource = nullptr;
 
       glGenBuffers(1, &probe);
       glBindBuffer(GL_ARRAY_BUFFER, probe);
-      glBufferData(
-          GL_ARRAY_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
 
-      const auto registered = cudaGraphicsGLRegisterBuffer(
-          &resource, probe, cudaGraphicsRegisterFlagsNone);
+      glBufferData(
+          GL_ARRAY_BUFFER,
+          4,
+          nullptr,
+          GL_DYNAMIC_DRAW
+      );
+
+      const auto registered =
+          cudaGraphicsGLRegisterBuffer(
+              &resource,
+              probe,
+              cudaGraphicsRegisterFlagsNone
+          );
 
       if (registered == cudaSuccess) {
         const auto released =
@@ -410,7 +580,8 @@ void GameWindow::initGL() {
 
         if (released != cudaSuccess) {
           throw std::runtime_error(
-              "CUDA interop probe cleanup failed");
+              "CUDA interop probe cleanup failed"
+          );
         }
       } else {
         cudaGetLastError();
@@ -426,65 +597,97 @@ void GameWindow::initGL() {
         "OpenGL renderer: %s\n"
         "OpenGL version: %s\n"
         "Buffer transfer: %s\n",
-        reinterpret_cast<const char *>(
-            glGetString(GL_RENDERER)),
-        reinterpret_cast<const char *>(
-            glGetString(GL_VERSION)),
-        cuda_gl_interop ? "CUDA interop" : "host copy");
-
-    std::fprintf(
-        stderr,
-        "Presentation: GLFW / native OpenGL\n"
-        "OpenGL renderer: %s\n"
-        "OpenGL version: %s\n"
-        "Buffer transfer: %s\n",
-        reinterpret_cast<const char *>(
-            glGetString(GL_RENDERER)),
-        reinterpret_cast<const char *>(
-            glGetString(GL_VERSION)),
-        cuda_gl_interop ? "CUDA interop" : "host copy");
+        reinterpret_cast<const char*>(
+            glGetString(GL_RENDERER)
+        ),
+        reinterpret_cast<const char*>(
+            glGetString(GL_VERSION)
+        ),
+        cuda_gl_interop ? "CUDA interop" : "host copy"
+    );
 
     frame_width = SCREEN_WIDTH;
     frame_height = SCREEN_HEIGHT;
+
     glGenFramebuffers(1, &framebuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+
+    glBindFramebuffer(
+        GL_FRAMEBUFFER,
+        framebuffer
+    );
 
     glGenTextures(1, &color_buffer);
     glBindTexture(GL_TEXTURE_2D, color_buffer);
 
     glTexImage2D(
-        GL_TEXTURE_2D, 0, GL_RGBA8,
-        SCREEN_WIDTH, SCREEN_HEIGHT,
-        0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        GL_TEXTURE_2D,
+        0,
+        GL_RGBA8,
+        SCREEN_WIDTH,
+        SCREEN_HEIGHT,
+        0,
+        GL_RGBA,
+        GL_UNSIGNED_BYTE,
+        nullptr
+    );
 
     glTexParameteri(
-        GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GL_TEXTURE_2D,
+        GL_TEXTURE_MIN_FILTER,
+        GL_NEAREST
+    );
 
     glTexParameteri(
-        GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        GL_TEXTURE_2D,
+        GL_TEXTURE_MAG_FILTER,
+        GL_NEAREST
+    );
 
     glFramebufferTexture2D(
-        GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-        GL_TEXTURE_2D, color_buffer, 0);
+        GL_FRAMEBUFFER,
+        GL_COLOR_ATTACHMENT0,
+        GL_TEXTURE_2D,
+        color_buffer,
+        0
+    );
 
     glGenRenderbuffers(1, &depth_buffer);
-    glBindRenderbuffer(GL_RENDERBUFFER, depth_buffer);
+
+    glBindRenderbuffer(
+        GL_RENDERBUFFER,
+        depth_buffer
+    );
 
     glRenderbufferStorage(
-        GL_RENDERBUFFER, GL_DEPTH_COMPONENT24,
-        SCREEN_WIDTH, SCREEN_HEIGHT);
+        GL_RENDERBUFFER,
+        GL_DEPTH_COMPONENT24,
+        SCREEN_WIDTH,
+        SCREEN_HEIGHT
+    );
 
     glFramebufferRenderbuffer(
-        GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
-        GL_RENDERBUFFER, depth_buffer);
+        GL_FRAMEBUFFER,
+        GL_DEPTH_ATTACHMENT,
+        GL_RENDERBUFFER,
+        depth_buffer
+    );
 
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) !=
-        GL_FRAMEBUFFER_COMPLETE) {
+    if (
+        glCheckFramebufferStatus(GL_FRAMEBUFFER) !=
+        GL_FRAMEBUFFER_COMPLETE
+    ) {
       throw std::runtime_error(
-          "Offscreen OpenGL framebuffer is incomplete");
+          "Offscreen OpenGL framebuffer is incomplete"
+      );
     }
 
-    glViewport(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+    glViewport(
+        0,
+        0,
+        SCREEN_WIDTH,
+        SCREEN_HEIGHT
+    );
+
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
     glFrontFace(GL_CW);
@@ -494,29 +697,33 @@ void GameWindow::initGL() {
     imgui_created = true;
 
     ImGui::GetIO().IniFilename = nullptr;
-    ImGui::GetIO().BackendPlatformName = "meep_glfw_queued";
+
+    ImGui::GetIO().BackendPlatformName =
+        "meep_glfw_queued";
 
     if (!ImGui_ImplOpenGL3_Init("#version 330 core")) {
       throw std::runtime_error(
-          "Unable to initialize ImGui OpenGL backend");
+          "Unable to initialize ImGui OpenGL backend"
+      );
     }
 
     imgui_backend = true;
 
-    ui_last_frame = std::chrono::steady_clock::now();
+    ui_last_frame =
+        std::chrono::steady_clock::now();
+
     gl_thread = std::this_thread::get_id();
     gl_initialized = true;
   } catch (...) {
-    if (imgui_backend) {
+    if (imgui_backend)
       ImGui_ImplOpenGL3_Shutdown();
-    }
 
-    if (imgui_created) {
+    if (imgui_created)
       ImGui::DestroyContext();
-    }
 
     deleteFramebuffer();
     glfwMakeContextCurrent(nullptr);
+
     throw;
   }
 }
@@ -528,59 +735,122 @@ bool GameWindow::isGLContextCurrent() const {
 void GameWindow::bindFramebuffer() {
   if (!isGLContextCurrent()) {
     throw std::runtime_error(
-        "OpenGL context is not current");
+        "OpenGL context is not current"
+    );
   }
 
-  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-  glViewport(0, 0, frame_width, frame_height);
+  glBindFramebuffer(
+      GL_FRAMEBUFFER,
+      framebuffer
+  );
+
+  glViewport(
+      0,
+      0,
+      frame_width,
+      frame_height
+  );
 }
 
 void GameWindow::updateFrameSize() {
   const int width = framebuffer_width.load();
   const int height = framebuffer_height.load();
-  if (width <= 0 || height <= 0 || (width == frame_width && height == frame_height)) return;
+
+  if (
+      width <= 0 ||
+      height <= 0 ||
+      (width == frame_width && height == frame_height)
+  ) {
+    return;
+  }
+
   glBindTexture(GL_TEXTURE_2D, color_buffer);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-  glBindRenderbuffer(GL_RENDERBUFFER, depth_buffer);
-  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
-  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-    throw std::runtime_error("Resized OpenGL framebuffer is incomplete");
+
+  glTexImage2D(
+      GL_TEXTURE_2D,
+      0,
+      GL_RGBA8,
+      width,
+      height,
+      0,
+      GL_RGBA,
+      GL_UNSIGNED_BYTE,
+      nullptr
+  );
+
+  glBindRenderbuffer(
+      GL_RENDERBUFFER,
+      depth_buffer
+  );
+
+  glRenderbufferStorage(
+      GL_RENDERBUFFER,
+      GL_DEPTH_COMPONENT24,
+      width,
+      height
+  );
+
+  glBindFramebuffer(
+      GL_FRAMEBUFFER,
+      framebuffer
+  );
+
+  if (
+      glCheckFramebufferStatus(GL_FRAMEBUFFER) !=
+      GL_FRAMEBUFFER_COMPLETE
+  ) {
+    throw std::runtime_error(
+        "Resized OpenGL framebuffer is incomplete"
+    );
+  }
+
   frame_width = width;
   frame_height = height;
 }
 
-void GameWindow::addSlider(std::function<void()> slider) {
+void GameWindow::addSlider(
+    std::function<void()> slider
+) {
   std::lock_guard lock(sliders_mutex);
   sliders.push_back(std::move(slider));
 }
 
 void GameWindow::drawSliders(double render_tps) {
-  auto &io = ImGui::GetIO();
+  auto& io = ImGui::GetIO();
 
-  io.DisplaySize = ImVec2(static_cast<float>(frame_width), static_cast<float>(frame_height));
+  io.DisplaySize = ImVec2(
+      static_cast<float>(frame_width),
+      static_cast<float>(frame_height)
+  );
+
   io.DisplayFramebufferScale = ImVec2(1, 1);
 
-  const auto now = std::chrono::steady_clock::now();
+  const auto now =
+      std::chrono::steady_clock::now();
 
   io.DeltaTime = std::max(
       0.000001f,
       std::chrono::duration<float>(
-          now - ui_last_frame).count());
+          now - ui_last_frame
+      ).count()
+  );
 
   ui_last_frame = now;
 
   {
     std::lock_guard lock(ui_mutex);
 
-    for (const auto &event : ui_events) {
+    for (const auto& event : ui_events) {
       if (event.type == UIEventType::Focus) {
         io.AddFocusEvent(event.down);
       } else {
         io.AddMousePosEvent(event.x, event.y);
 
         if (event.type == UIEventType::Button) {
-          io.AddMouseButtonEvent(event.button, event.down);
+          io.AddMouseButtonEvent(
+              event.button,
+              event.down
+          );
         }
       }
     }
@@ -591,23 +861,34 @@ void GameWindow::drawSliders(double render_tps) {
   ImGui_ImplOpenGL3_NewFrame();
   ImGui::NewFrame();
 
-  ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
+  ImGui::SetNextWindowPos(
+      ImVec2(10, 10),
+      ImGuiCond_Always
+  );
+
   ImGui::SetNextWindowBgAlpha(0.5f);
+
   ImGui::Begin(
       "Render TPS",
       nullptr,
       ImGuiWindowFlags_NoDecoration |
       ImGuiWindowFlags_AlwaysAutoResize |
       ImGuiWindowFlags_NoSavedSettings |
-      ImGuiWindowFlags_NoInputs);
+      ImGuiWindowFlags_NoInputs
+  );
+
   ImGui::Text("Render: %.1f TPS", render_tps);
   ImGui::End();
 
   ImGui::SetNextWindowPos(
-      ImVec2(10, 45), ImGuiCond_FirstUseEver);
+      ImVec2(10, 45),
+      ImGuiCond_FirstUseEver
+  );
 
   ImGui::SetNextWindowSize(
-      ImVec2(300, 100), ImGuiCond_FirstUseEver);
+      ImVec2(300, 100),
+      ImGuiCond_FirstUseEver
+  );
 
   ImGui::Begin("Settings");
 
@@ -622,47 +903,130 @@ void GameWindow::drawSliders(double render_tps) {
   {
     std::lock_guard lock(sliders_mutex);
 
-    for (auto &slider : sliders) {
+    for (auto& slider : sliders)
       slider();
-    }
   }
 
   ImGui::End();
-  
+
   if (captured.load(std::memory_order_relaxed)) {
-    const ImGuiViewport *viewport = ImGui::GetMainViewport();
+    const ImGuiViewport* viewport =
+        ImGui::GetMainViewport();
 
     const ImVec2 center(
         viewport->Pos.x + viewport->Size.x * 0.5F,
-        viewport->Pos.y + viewport->Size.y * 0.5F);
+        viewport->Pos.y + viewport->Size.y * 0.5F
+    );
 
-    ImDrawList *draw = ImGui::GetForegroundDrawList();
+    ImDrawList* draw =
+        ImGui::GetForegroundDrawList();
 
     constexpr float arm = 8.0F;
-    const ImU32 outline = IM_COL32(0, 0, 0, 220);
-    const ImU32 color = IM_COL32(255, 255, 255, 240);
 
-    const ImVec2 left(center.x - arm, center.y);
-    const ImVec2 right(center.x + arm, center.y);
-    const ImVec2 top(center.x, center.y - arm);
-    const ImVec2 bottom(center.x, center.y + arm);
+    const ImU32 outline =
+        IM_COL32(0, 0, 0, 220);
+
+    const ImU32 color =
+        IM_COL32(255, 255, 255, 240);
+
+    const ImVec2 left(
+        center.x - arm,
+        center.y
+    );
+
+    const ImVec2 right(
+        center.x + arm,
+        center.y
+    );
+
+    const ImVec2 top(
+        center.x,
+        center.y - arm
+    );
+
+    const ImVec2 bottom(
+        center.x,
+        center.y + arm
+    );
 
     draw->AddLine(left, right, outline, 3.0F);
     draw->AddLine(top, bottom, outline, 3.0F);
     draw->AddLine(left, right, color, 3.0F);
     draw->AddLine(top, bottom, color, 3.0F);
+
+    static constexpr const char* names[] = {
+        "AIR", "WATER", "EARTH", "LAVA",
+        "NATURE", "STEAM", "FIRE", "ACID",
+        "ICE", "HOTAIR", "EXPLOSION", "SAND",
+        "BOMB", "BLOCK", "EMITTER", "VOID"
+    };
+
+    const int selected =
+        std::clamp(selected_material.load(), 0, 15);
+
+    const char* label = names[selected];
+
+    const ImVec2 label_size =
+        ImGui::CalcTextSize(label);
+
+    const ImVec2 label_pos(
+        center.x - label_size.x * 0.5F,
+        center.y + 18.0F
+    );
+
+    draw->AddText(
+        ImVec2(label_pos.x + 1, label_pos.y + 1),
+        IM_COL32(0, 0, 0, 255),
+        label
+    );
+
+    draw->AddText(
+        label_pos,
+        IM_COL32(101, 210, 154, 255),
+        label
+    );
+
+    const char* status =
+        placement_status.load();
+
+    const ImVec2 status_size =
+        ImGui::CalcTextSize(status);
+
+    const ImVec2 status_pos(
+        center.x - status_size.x * 0.5F,
+        label_pos.y + label_size.y + 5.0F
+    );
+
+    draw->AddText(
+        ImVec2(status_pos.x + 1, status_pos.y + 1),
+        IM_COL32(0, 0, 0, 255),
+        status
+    );
+
+    draw->AddText(
+        status_pos,
+        IM_COL32(255, 255, 255, 240),
+        status
+    );
   }
 
   ImGui::Render();
 
   bindFramebuffer();
-  ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+  ImGui_ImplOpenGL3_RenderDrawData(
+      ImGui::GetDrawData()
+  );
 }
 
-void GameWindow::present(RendererGL &, double render_tps) {
+void GameWindow::present(
+    RendererGL&,
+    double render_tps
+) {
   if (!isGLContextCurrent()) {
     throw std::runtime_error(
-        "OpenGL context is not current");
+        "OpenGL context is not current"
+    );
   }
 
   drawSliders(render_tps);
@@ -670,48 +1034,63 @@ void GameWindow::present(RendererGL &, double render_tps) {
   const int width = framebuffer_width.load();
   const int height = framebuffer_height.load();
 
-  if (width <= 0 || height <= 0) {
+  if (width <= 0 || height <= 0)
     return;
-  }
 
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+  glBindFramebuffer(
+      GL_READ_FRAMEBUFFER,
+      framebuffer
+  );
+
+  glBindFramebuffer(
+      GL_DRAW_FRAMEBUFFER,
+      0
+  );
 
   glDrawBuffer(GL_BACK);
 
   glBlitFramebuffer(
-      0, 0, frame_width, frame_height,
-      0, 0, width, height,
-      GL_COLOR_BUFFER_BIT, GL_NEAREST);
+      0,
+      0,
+      frame_width,
+      frame_height,
+      0,
+      0,
+      width,
+      height,
+      GL_COLOR_BUFFER_BIT,
+      GL_NEAREST
+  );
 
   glfwSwapBuffers(window);
 }
 
 void GameWindow::deleteFramebuffer() {
-  if (depth_buffer) {
+  if (depth_buffer)
     glDeleteRenderbuffers(1, &depth_buffer);
-  }
 
-  if (color_buffer) {
+  if (color_buffer)
     glDeleteTextures(1, &color_buffer);
-  }
 
-  if (framebuffer) {
+  if (framebuffer)
     glDeleteFramebuffers(1, &framebuffer);
-  }
 
-  framebuffer = color_buffer = depth_buffer = 0;
+  framebuffer = 0;
+  color_buffer = 0;
+  depth_buffer = 0;
 }
 
 void GameWindow::shutdownGL() {
-  if (!gl_initialized) {
+  if (!gl_initialized)
     return;
-  }
 
-  if (gl_thread != std::this_thread::get_id() ||
-      !isGLContextCurrent()) {
+  if (
+      gl_thread != std::this_thread::get_id() ||
+      !isGLContextCurrent()
+  ) {
     throw std::runtime_error(
-        "OpenGL must be shut down on its owning render thread");
+        "OpenGL must be shut down on its owning render thread"
+    );
   }
 
   ImGui_ImplOpenGL3_Shutdown();
