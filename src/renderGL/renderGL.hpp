@@ -11,7 +11,6 @@
 #include <stop_token>
 #include <string>
 #include <vector>
-#include <utility>
 
 class GameWindow;
 class RendererGL;
@@ -67,7 +66,7 @@ struct LightSource {
 class RendererGL{
 public:
   void render(WorldState &w, std::mutex &world_mutex);
-  void packFrame();
+  void packFrame(int width, int height);
   bool isGLContextCurrent() const;
   DeviceBufferPtr<CellInstance> buildVisibleCells(WorldState &ws);
   static RendererGL &instance();
@@ -89,8 +88,6 @@ private:
   static std::unique_ptr<RendererGL> &threadInstance();
   DeviceBufferPtr<CellInstance> splitTransparentCells(DeviceBufferPtr<CellInstance> visible_instances);
   void sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_instances, glm::mat4 view);
-  void radixSortTransparentNaive(DeviceBuffer<CellInstance> (&instances)[2],
-                            DeviceBuffer<uint32_t> (&keys)[2], unsigned count);
 
   GLuint main_program = 0;
   GLuint copy_program = 0;

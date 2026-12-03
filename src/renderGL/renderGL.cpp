@@ -28,6 +28,7 @@ void renderTick(std::stop_token stop_token, GameWindow &window,
 
   while (!stop_token.stop_requested()) {
     const auto start = Clock::now();
+    window.updateFrameSize();
     window.bindFramebuffer();
 
     glClearColor(25/255.0f, 25/255.0f, 25/255.0f, 1.0f);
@@ -35,7 +36,7 @@ void renderTick(std::stop_token stop_token, GameWindow &window,
 
     renderer.render(world, world_mutex);
 
-    window.present(renderer);
+    window.present(renderer, render_tick.averageTPS(120));
     render_tick.incAndWait(start);
   }
 }
@@ -64,7 +65,10 @@ void RendererGL::render(WorldState &ws, std::mutex &world_mutex){
   
   glUseProgram(this->main_program);
 
-  glm::mat4 vp = glm::mat4(CameraGL::instance().getP()) * view;
+  const auto [width, height] = GameWindow::instance().frameSize();
+  const auto &camera = CameraGL::instance();
+  glm::mat4 vp = glm::mat4(makeCameraGLProjection(camera.A, camera.B, camera.S,
+                                                   float(width) / height)) * view;
   GLint vp_location = glGetUniformLocation(main_program, "uVP");
 
   // give the shader VP
@@ -91,6 +95,7 @@ void RendererGL::render(WorldState &ws, std::mutex &world_mutex){
   };
 
   glEnable(GL_DEPTH_TEST);
+  glEnable(GL_CULL_FACE);
   glDepthMask(GL_TRUE);
   glDisable(GL_BLEND);
   bind_instances(opaque_instances->buffer());
@@ -101,6 +106,7 @@ void RendererGL::render(WorldState &ws, std::mutex &world_mutex){
       nullptr,
       this->opaque_instances->size()
   );
+  glDisable(GL_CULL_FACE);
 
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -115,9 +121,15 @@ void RendererGL::render(WorldState &ws, std::mutex &world_mutex){
   glUseProgram(0);
 }
 
-void RendererGL::packFrame(){
+void RendererGL::packFrame(int width, int height){
   glBindFramebuffer(GL_FRAMEBUFFER, copy_framebuffer);
-  glViewport(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+  glBindTexture(GL_TEXTURE_2D, copy_texture);
+  GLint current_width = 0, current_height = 0;
+  glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &current_width);
+  glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &current_height);
+  if (current_width != width || current_height != height)
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R32UI, width, height, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
+  glViewport(0, 0, width, height);
   glDisable(GL_DEPTH_TEST);
   glDisable(GL_BLEND);
   glDisable(GL_CULL_FACE);

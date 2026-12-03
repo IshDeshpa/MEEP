@@ -64,7 +64,10 @@ __device__ static bool isFaceExposed(DeviceWorldView dwv, Coord coords, Cell cel
   if (adjacent.x < 0 || adjacent.y < 0 || adjacent.z < 0 ||
       static_cast<std::size_t>(adjacent.x) >= dwv.visibleN() ||
       static_cast<std::size_t>(adjacent.y) >= dwv.visibleM() ||
-      static_cast<std::size_t>(adjacent.z) >= dwv.visibleK()) return true;
+      static_cast<std::size_t>(adjacent.z) >= dwv.visibleK()) {
+    // Below the visible world is the drawn floor, so bottom faces are hidden.
+    return d != Direction::Y_MINUS;
+  }
 
   const Cell neighbor = dwv.readCell(adjacent);
   if (neighbor.elem == Element::AIR) return true;

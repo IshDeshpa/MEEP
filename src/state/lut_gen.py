@@ -861,7 +861,7 @@ def main():
     print(f"Bytes: {total_bytes}")
     print(f"Written to: {args.output}")
     print("Binary round-trip check passed.")
-        
+
 if __name__ == "__main__":
     main()
 

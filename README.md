@@ -1,3 +1,5 @@
+> The CMake build, test, and runner commands are documented in [src/CMAKE.md](src/CMAKE.md). Older Makefile and X11 instructions below have not yet been migrated.
+
 # MEEP
 
 A group final project for a multithreaded programming class: a 3D voxel material
@@ -38,11 +40,8 @@ shell. Use `make run ARGS="-n 20 -m 10 -k 30"` to change blank dimensions, or
 `make run ARGS="--world worlds/world_water_100x1x100.bin"` to explicitly load the
 included WATER scene. File worlds supply their own dimensions; combining
 `--world` with dimension options is an error. Saved worlds live in `src/worlds/`. Material IDs now follow the 16-element palette: BLOCK, EMITTER, and VOID use IDs 13, 14, and 15. Older world files and LUTs that used IDs 4, 5, and 6 for those materials must be migrated or regenerated; those IDs now represent NATURE, STEAM, and FIRE.
-The `gen_world` tool writes there regardless of the working directory, using
-descriptive filenames such as `world_water_sphere_5x5x5.bin`:
-`make gen_world ARGS=water` (an optional output filename is accepted).
-
-For custom dimensions, sphere radii, centers, or multiple spheres, use JSON:
+The `gen_world` tool creates worlds from JSON and writes them to `src/worlds/`
+regardless of the working directory. For example:
 
 ```json
 {
@@ -50,14 +49,24 @@ For custom dimensions, sphere radii, centers, or multiple spheres, use JSON:
   "spheres": [
     {"center": [8, 6, 8], "element": "water", "radius": 4},
     {"center": [20, 6, 20], "element": "lava", "radius": 3}
+  ],
+  "blocks": [
+    {"position": [15, 5, 15], "element": "emitter"},
+    {"position": [15, 6, 15], "element": "water"}
   ]
 }
 ```
 
-Run `make gen_world ARGS="--json /path/to/scene.json my_world.bin"` from
-`src/`. The output goes to `src/worlds/` (default `world_spheres.bin`). Centers
-are zero-based visible-world coordinates; spheres are clipped at world edges,
-and later spheres overwrite earlier ones where they overlap. Empty space is AIR.
+Run `make gen_world ARGS="/path/to/scene.json my_world.bin"` from `src/`.
+The output filename is optional (default `world_spheres.bin`), and `--json`
+may precede the input path. Either `spheres` or `blocks` can be omitted.
+Coordinates are zero-based; sphere centers can be fractional and spheres are
+clipped at world edges. Block positions must be integer coordinates inside the
+world. Later spheres overwrite earlier spheres, then blocks are placed in order,
+overwriting spheres and earlier blocks. Empty space is AIR. See
+`src/worlds/emitter.json` for the former emitter scene; change its second block
+to select the emitted material. Emitter rules do not emit AIR, BLOCK, EMITTER,
+or VOID.
 
 `make lut` (or `make alpha-lut`) generates `build/lut_alpha.bin` from `state/lut_gen_alpha.py`
 (65,536 little-endian uint16 entries, 128 KiB). Application and blank-world test
@@ -75,19 +84,13 @@ instance data through host memory. For WSL, `make FORCE_GLX=1` selects GLX;
 `FORCE_HOST_COPY=1` forces the host-copy path for testing. The selected transfer
 mode is printed at startup.
 
-Click the window to capture input; Escape releases it. Select the mouse input
-mode at build time with `MOUSE_MODE`: `0` is normal X11 (the default), `1` is
-the WSL absolute-pointer workaround, and `2` is the Xpra workaround. For example,
-`make -C src run MOUSE_MODE=1` or `make -C src run MOUSE_MODE=2`.
-The WSL mode converts absolute positions to signed pixel deltas, preserves
-fractional movement, resets position baselines on capture changes, and clamps
-pitch before a flip. The default sensitivity is `0.00001` for X11 and `0.002`
-for WSL and Xpra. Use `--mouse-sensitivity VALUE` to override the build's
-sensitivity without rebuilding; `0` disables mouse look.
-
-`make -C src test-mouse MOUSE_MODE=1` checks WSL input conversion and sensitivity
-without CUDA hardware or an X display; modes `0` and `2` check their sensitivity
-defaults. Changing the mode rebuilds affected objects automatically.
+Click the window to capture input; Escape releases it. GLFW handles mouse input.
+The default sensitivity is `0.0005` radians per input unit; pass
+`--mouse-sensitivity VALUE` to adjust it at runtime. `0` disables mouse look.
+Use `--no-raw-mouse` for remote desktops that inject synthetic mouse motion;
+it uses bounded cursor positions without recentering, so movement stops at the window edge.
+`--raw-mouse` enables raw motion when supported. The Xpra launcher defaults to
+`--no-raw-mouse`. `--center-mouse` is experimental and may cause spinning through Xpra.
 
 Run `make` without `-j` for serial builds in a small WSL instance. Editing
 `config.hpp` rebuilds most CUDA files, and bare `-j` launches unlimited compiler
@@ -130,7 +133,6 @@ adapted to the LUT API.
 `make run-render_mask_lifetime` checks triangle-mask storage across 1,024
 radius-5 water-sphere snapshots, eight full CUDA render passes, and an empty
 snapshot. It verifies mask pointers and visibility against a CPU reference.
-Like other application builds, add `MOUSE_MODE=1` for the WSL build configuration.
 
 ## CUDA experiment
 

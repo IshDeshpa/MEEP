@@ -32,7 +32,6 @@ unsigned sweep(DeviceBuffer<T> &gpu_in, DeviceBuffer<uint32_t> &gpu_out,
 template <ScanInput T>
 unsigned sweepPadded(DeviceBuffer<T> &gpu_in, DeviceBuffer<uint32_t> &gpu_out,
                std::size_t sz, cudaStream_t render_stream);
-
 template <ScanInput T>
 unsigned large(DeviceBuffer<T> &gpu_in, DeviceBuffer<uint32_t> &gpu_out,
                std::size_t sz, cudaStream_t render_stream, Selector selector);

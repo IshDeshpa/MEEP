@@ -39,3 +39,6 @@ DEFINE_ENUM_LUT_SIZED(ELEMENT_COLOR_LUT, Element, Color, ELEMENT_COUNT,
     { 35,  10,  60, 255}, // VOID
 );
 
+// Floor drawn one layer below the visible world, out to render distance.
+constexpr Color PADDING_FLOOR_COLOR{255, 255, 255, 255};
+

@@ -34,7 +34,9 @@ public:
   void initGL();
   void shutdownGL();
   void bindFramebuffer();
-  void present(RendererGL &renderer);
+  void updateFrameSize();
+  std::pair<int, int> frameSize() const { return {frame_width, frame_height}; }
+  void present(RendererGL &renderer, double render_tps);
 
   bool isGLContextCurrent() const;
 
@@ -67,6 +69,8 @@ public:
       const std::bitset<256>& state,
       bool shift = false);
 
+  // Configure on the main thread before entering the event loop.
+  void setMouseMode(bool raw, bool center) { raw_mouse_motion = raw; center_mouse = center; }
   void join();
 
   std::pair<double, double> consumeMouseMove();
@@ -114,7 +118,7 @@ private:
   void releaseInput();
 
   void addSlider(std::function<void()> slider);
-  void drawSliders();
+  void drawSliders(double render_tps);
   void deleteFramebuffer();
 
   template<typename T>
@@ -163,10 +167,15 @@ private:
 
   std::thread::id gl_thread;
 
+  int frame_width = 0;
+  int frame_height = 0;
   std::atomic<int> framebuffer_width{0};
   std::atomic<int> framebuffer_height{0};
 
   // Only the main thread accesses cursor bookkeeping.
+  bool raw_mouse_motion = true;
+  bool center_mouse = false;
+  bool recentring_mouse = false;
   bool captured = false;
   bool have_cursor = false;
 
@@ -196,9 +205,9 @@ private:
   std::vector<UIEvent> ui_events;
 
   std::atomic<float> ui_left{10};
-  std::atomic<float> ui_top{10};
+  std::atomic<float> ui_top{45};
   std::atomic<float> ui_right{310};
-  std::atomic<float> ui_bottom{110};
+  std::atomic<float> ui_bottom{145};
 
   std::mutex sliders_mutex;
   std::vector<std::function<void()>> sliders;

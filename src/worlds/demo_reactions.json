@@ -1,0 +1,20 @@
+{
+  "dimensions": [60, 40, 60],
+  "spheres": [
+    {"center": [14, 3, 30], "element": "water", "radius": 6},
+    {"center": [14, 14, 30], "element": "lava", "radius": 3},
+    {"center": [34, 2, 30], "element": "nature", "radius": 3},
+    {"center": [42, 3, 30], "element": "lava", "radius": 4},
+    {"center": [40, 2, 12], "element": "fire", "radius": 2},
+    {"center": [50, 3, 12], "element": "ice", "radius": 3},
+    {"center": [20, 2, 48], "element": "sand", "radius": 4},
+    {"center": [20, 16, 48], "element": "acid", "radius": 2},
+    {"center": [30, 3, 48], "element": "earth", "radius": 3},
+    {"center": [44, 2, 48], "element": "bomb", "radius": 2}
+  ],
+  "blocks": [
+    {"position": [30, 8, 6], "element": "block"},
+    {"position": [30, 8, 7], "element": "block"},
+    {"position": [30, 8, 8], "element": "block"}
+  ]
+}
