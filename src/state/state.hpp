@@ -48,7 +48,7 @@ static_assert(sizeof(Cell) == 1);
 #if MEEP_FEATURE_AGE
 // Ages each cell (saturating) if age_step, then applies lifecycles.
 // SWAR: assumes cell byte = age << 4 | element.
-MEEP_DEVICE CubeTile ageTile(CubeTile tile, bool age_step) noexcept;
+MEEP_DEVICE CubeTile ageTile(CubeTile tile, bool age_step, std::uint32_t random_key = 0) noexcept;
 // True when every cell is at MAX_CELL_AGE with no lifecycle.
 MEEP_DEVICE bool tileSettled(const CubeTile& tile) noexcept;
 #endif

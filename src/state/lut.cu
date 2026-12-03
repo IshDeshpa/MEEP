@@ -238,16 +238,19 @@ void unpackFace(FaceETile face, CubeTile& tile, unsigned tl, unsigned tr,
 
 // Cell lifecycles: the single source, edit freely (lifetime 1-15, rebuild).
 // Unlisted elements never change; AIR must not get a lifecycle.
+// ALWAYS_TRANSITION preserves deterministic transitions.
+
+inline constexpr std::uint8_t ALWAYS_TRANSITION = 4;
 struct LifecycleRule {
-    std::uint8_t element, next, lifetime;
+    std::uint8_t element, next, lifetime, probability;
 };
 constexpr LifecycleRule LIFECYCLE_RULES[] = {
-    {3 /* LAVA */,      2 /* EARTH */, 15},
-    {5 /* STEAM */,     1 /* WATER */,  8},
-    {6 /* FIRE */,      9 /* HOTAIR */, 4},
-    {8 /* ICE */,       1 /* WATER */, 15},
-    {9 /* HOTAIR */,    0 /* AIR */,    8},
-    {10 /* EXPLOSION */, 6 /* FIRE */,  2},
+    {3 /* LAVA */,      2 /* EARTH */, 15, 3},
+    {5 /* STEAM */,     1 /* WATER */,  8, 1},
+    {6 /* FIRE */,      9 /* HOTAIR */, 4, 2},
+    {8 /* ICE */,       1 /* WATER */, 15, 1},
+    {9 /* HOTAIR */,    0 /* AIR */,    8, 1},
+    {10 /* EXPLOSION */, 6 /* FIRE */,  2, 2},
 };
 
 // Entry byte: lifetime << 4 | next.
@@ -280,6 +283,36 @@ MEEP_HOST_DEVICE unsigned lifecycleNext(unsigned element) {
     return lifecycleEntry(element) & (LUT_ELEMENT_COUNT - 1);
 }
 
+#if MEEP_FEATURE_PROBABILITY
+static constexpr std::uint64_t packLifecycleProbabilities() {
+    std::uint64_t packed = 0;
+
+    for (unsigned element = 0; element < LUT_ELEMENT_COUNT; ++element) {
+        unsigned code = ALWAYS_TRANSITION;
+
+        for (const LifecycleRule& rule : LIFECYCLE_RULES) {
+            if (rule.element == element) {
+                code = rule.probability;
+                break;
+            }
+        }
+
+        packed |= std::uint64_t{code} << (3 * element);
+    }
+
+    return packed;
+}
+
+constexpr std::uint64_t LIFECYCLE_PROBABILITIES =
+    packLifecycleProbabilities();
+
+MEEP_HOST_DEVICE
+unsigned lifecycleProbability(unsigned element) {
+    return static_cast<unsigned>(
+        (LIFECYCLE_PROBABILITIES >> (3 * element)) & 7u);
+}
+#endif
+
 // Two __byte_perm (PRMT) lookups cover elements 0-7 and 8-15; element bit 3
 // picks per byte.
 __device__ std::uint32_t lifecycleEntries4(std::uint32_t elements) {
@@ -300,7 +333,7 @@ __device__ std::uint32_t lifecycleEntries4(std::uint32_t elements) {
 static constexpr bool lifecycleRulesValid() {
     for (const LifecycleRule& rule : LIFECYCLE_RULES)
         if (rule.element >= LUT_ELEMENT_COUNT || rule.next >= LUT_ELEMENT_COUNT ||
-            rule.lifetime < 1 || rule.lifetime > MAX_CELL_AGE)
+            rule.lifetime < 1 || rule.lifetime > MAX_CELL_AGE || rule.probability > ALWAYS_TRANSITION) 
             return false;
     return true;
 }

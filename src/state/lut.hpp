@@ -23,7 +23,8 @@ using AgeLUTEntry = std::uint32_t;
 #endif
 
 #if MEEP_FEATURE_PROBABILITY
-#error "Probability support is not implemented yet"
+// Codes 0–3: 12.5%, 25%, 50%, 75%; code 4: always.
+MEEP_HOST_DEVICE unsigned lifecycleProbability(unsigned element);
 #endif
 
 

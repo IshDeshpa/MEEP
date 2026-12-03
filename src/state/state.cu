@@ -20,11 +20,26 @@ __global__ static void gatherActiveTiles(DeviceWorldView buffers, uint32_t tile_
 #endif
 // AGE builds pass the kernel one extra argument: whether this tick ages cells.
 #if MEEP_FEATURE_AGE
+
+#if MEEP_FEATURE_PROBABILITY
+#define MEEP_AGE_PARAM , uint32_t age_step, uint32_t age_epoch
+#define MEEP_AGE_ARG , age_step, age_epoch
+
+// Each tile gets a different key for this aging event.
+#define MEEP_AGE_TILE_ARG \
+    , age_step, (age_epoch ^ lifecycleHash(tile_id))
+#else
 #define MEEP_AGE_PARAM , uint32_t age_step
 #define MEEP_AGE_ARG , age_step
+#define MEEP_AGE_TILE_ARG , age_step
+#endif
+
 #else
+
 #define MEEP_AGE_PARAM
 #define MEEP_AGE_ARG
+#define MEEP_AGE_TILE_ARG
+
 #endif
 
 __device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase);
@@ -391,20 +406,79 @@ bool DeviceWorldView::checkTileDirty(uint32_t tile_id) const noexcept {
 #if MEEP_FEATURE_AGE
 // SWAR, four cells per word (byte = age << 4 | element). Ages <= 16 and
 // lifetimes <= 15, so nothing carries across bytes.
-__device__ __forceinline__ static uint32_t ageWord(uint32_t word, bool age_step) {
+
+#if MEEP_FEATURE_PROBABILITY
+// Reproducible pseudorandom bits; no persistent RNG state.
+__device__ __forceinline__
+static uint32_t lifecycleHash(uint32_t value) {
+    value ^= value >> 16;
+    value *= 0x7FEB352Du;
+    value ^= value >> 15;
+    value *= 0x846CA68Bu;
+    value ^= value >> 16;
+    return value;
+}
+#endif
+
+__device__ __forceinline__
+static uint32_t ageWord(
+    uint32_t word,
+    bool age_step,
+    uint32_t random_key = 0) {
+
     const uint32_t elements = word & 0x0F0F0F0Fu;
     uint32_t ages = (word >> 4) & 0x0F0F0F0Fu;
+
     if (age_step) {
         ages += 0x01010101u;
-        ages -= (ages >> 4) & 0x01010101u; // 16 -> 15: saturate.
+        ages -= (ages >> 4) & 0x01010101u;
     }
+
     const uint32_t entries = lifecycleEntries4(elements);
-    const uint32_t lifetimes = (entries >> 4) & 0x0F0F0F0Fu;
-    // Bit 7 per byte: age >= lifetime != 0.
-    const uint32_t expired = ((ages | 0x80808080u) - lifetimes) &
-                             (lifetimes + 0x7F7F7F7Fu) & 0x80808080u;
+    const uint32_t lifetimes =
+        (entries >> 4) & 0x0F0F0F0Fu;
+
+    // Bit 7 of each byte marks an eligible lifecycle transition.
+    uint32_t expired =
+        ((ages | 0x80808080u) - lifetimes) &
+        (lifetimes + 0x7F7F7F7Fu) &
+        0x80808080u;
+
+#if MEEP_FEATURE_PROBABILITY
+    // Threshold bytes: 1, 2, 4, 6 out of 8.
+    constexpr uint32_t thresholds = 0x06040201u;
+
+    #pragma unroll
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        const unsigned shift = 8 * lane;
+        const uint32_t eligible_bit = 0x80u << shift;
+
+        if (!(expired & eligible_bit))
+            continue;
+
+        const unsigned element = (elements >> shift) & 15u;
+        const unsigned code = lifecycleProbability(element);
+
+        if (code == 4u)
+            continue; // Always transition.
+
+        const unsigned threshold =
+            (thresholds >> (8 * code)) & 0xFFu;
+
+        const unsigned roll = lifecycleHash(
+            random_key ^ (0x9E3779B9u * (lane + 1u))) & 7u;
+
+        if (roll >= threshold) {
+            // Keep the element and its incremented, saturated age.
+            expired &= ~eligible_bit;
+        }
+    }
+#else
+    (void)random_key;
+#endif
+
     const uint32_t expired_bytes = (expired >> 7) * 0xFFu;
-    // Expired cells become their next element at age 0.
+
     return (((ages << 4) | elements) & ~expired_bytes) |
            (entries & 0x0F0F0F0Fu & expired_bytes);
 }
@@ -415,14 +489,22 @@ __device__ __forceinline__ static bool wordSettled(uint32_t word) {
 }
 
 __device__
-CubeTile ageTile(CubeTile tile, bool age_step) noexcept {
+CubeTile ageTile(
+    CubeTile tile,
+    bool age_step,
+    uint32_t random_key) noexcept {
+
     uint32_t low, high;
+
     memcpy(&low, &tile.cells[0], sizeof(low));
     memcpy(&high, &tile.cells[4], sizeof(high));
-    low = ageWord(low, age_step);
-    high = ageWord(high, age_step);
+
+    low = ageWord(low, age_step, random_key);
+    high = ageWord(high, age_step, random_key ^ 0xA511E9B3u);
+
     memcpy(&tile.cells[0], &low, sizeof(low));
     memcpy(&tile.cells[4], &high, sizeof(high));
+
     return tile;
 }
 
@@ -576,6 +658,9 @@ void WorldState::updateWorld(std::size_t tick, LUT& lut) {
 #if MEEP_FEATURE_AGE
     const uint32_t age_step = (tick % AGE_TICK_PERIOD) == 0;
 #endif
+#if MEEP_FEATURE_PROBABILITY
+const uint32_t age_epoch = static_cast<uint32_t>(tick / AGE_TICK_PERIOD);
+#endif
     updateTile<<<blocks, THREADS_PER_BLOCK, 0, world_tick_stream>>>(
         device_view, lut.deviceView(), tile_count, tile_phase, face_phase MEEP_AGE_ARG);
     CUDA_CHECK(cudaGetLastError()); // Checks submission, not GPU completion.
@@ -663,9 +748,14 @@ __device__ __forceinline__ static uint64_t tileToBits(const CubeTile& tile) {
 __device__ __forceinline__ static CubeTile advanceTile(DeviceLUTView lut, CubeTile tile,
                                                       uint32_t face_phase MEEP_AGE_PARAM) {
 #if MEEP_FEATURE_AGE
-    // Lifecycles only expire right after an increment, so non-aging ticks skip
-    // aging. Uniform per launch: no divergence.
-    if (age_step) tile = ageTile(tile, true);
+    /// Increment ages and attempt lifecycle transitions only on aging events.
+    if (age_step) {
+        #if MEEP_FEATURE_PROBABILITY
+            tile = ageTile(tile, true, age_epoch);
+        #else
+            tile = ageTile(tile, true);
+        #endif
+    }
 #endif
     return stateTransition(lut, tile, face_phase);
 }
@@ -756,7 +846,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
             before = loadTileBits(own, tile_id);
         }
         const CubeTile tile = bitsToTile(before);
-        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_ARG);
+        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_TILE_ARG);
         const uint64_t after = tileToBits(next_tile);
         // The gather tick must write: tiles[tile_phase] may hold stale cells.
         if (face_phase == 0 || after != before)
