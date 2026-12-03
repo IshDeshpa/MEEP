@@ -266,7 +266,10 @@ int main() {
 #ifdef MEEP_FEATURE_DIRTY
         checkEquality();
 #endif
-        const size_t sizes[][3] = {{1, 1, 1}, {3, 4, 5}, {6, 6, 6}, {9, 8, 7}, {32, 18, 14}};
+        // The last two have tiles_z >= 32 (not a multiple of 32), so bitmap words
+        // straddle two tile rows, as in production-size worlds.
+        const size_t sizes[][3] = {{1, 1, 1}, {3, 4, 5}, {6, 6, 6}, {9, 8, 7}, {32, 18, 14},
+                                   {7, 5, 75}, {4, 6, 130}};
         for (unsigned mode = 0; mode < 4; ++mode)
             for (const auto& size : sizes) checkWorld(size[0], size[1], size[2], mode);
         std::cout << "PASS: dirty scheduling, bitmap tails, phase overlap, state bits, and CPU reference match\n";
