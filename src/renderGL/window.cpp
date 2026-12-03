@@ -515,7 +515,7 @@ void GameWindow::addSlider(std::function<void()> slider) {
   sliders.push_back(std::move(slider));
 }
 
-void GameWindow::drawSliders() {
+void GameWindow::drawSliders(double render_tps) {
   auto &io = ImGui::GetIO();
 
   io.DisplaySize = ImVec2(SCREEN_WIDTH, SCREEN_HEIGHT);
@@ -551,8 +551,20 @@ void GameWindow::drawSliders() {
   ImGui_ImplOpenGL3_NewFrame();
   ImGui::NewFrame();
 
+  ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
+  ImGui::SetNextWindowBgAlpha(0.5f);
+  ImGui::Begin(
+      "Render TPS",
+      nullptr,
+      ImGuiWindowFlags_NoDecoration |
+      ImGuiWindowFlags_AlwaysAutoResize |
+      ImGuiWindowFlags_NoSavedSettings |
+      ImGuiWindowFlags_NoInputs);
+  ImGui::Text("Render: %.1f TPS", render_tps);
+  ImGui::End();
+
   ImGui::SetNextWindowPos(
-      ImVec2(10, 10), ImGuiCond_FirstUseEver);
+      ImVec2(10, 45), ImGuiCond_FirstUseEver);
 
   ImGui::SetNextWindowSize(
       ImVec2(300, 100), ImGuiCond_FirstUseEver);
@@ -582,13 +594,13 @@ void GameWindow::drawSliders() {
   ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
-void GameWindow::present(RendererGL &) {
+void GameWindow::present(RendererGL &, double render_tps) {
   if (!isGLContextCurrent()) {
     throw std::runtime_error(
         "OpenGL context is not current");
   }
 
-  drawSliders();
+  drawSliders(render_tps);
 
   const int width = framebuffer_width.load();
   const int height = framebuffer_height.load();

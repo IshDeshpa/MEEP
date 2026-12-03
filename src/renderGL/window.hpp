@@ -34,7 +34,11 @@ public:
   void initGL();
   void shutdownGL();
   void bindFramebuffer();
-  void present(RendererGL &renderer);
+  void present(RendererGL &renderer, double render_tps);
+
+  std::pair<int, int> frameSize() const {
+    return {framebuffer_width.load(), framebuffer_height.load()};
+  }
 
   bool isGLContextCurrent() const;
 
@@ -116,7 +120,7 @@ private:
   void releaseInput();
 
   void addSlider(std::function<void()> slider);
-  void drawSliders();
+  void drawSliders(double render_tps);
   void deleteFramebuffer();
 
   template<typename T>

@@ -862,13 +862,6 @@ def main():
     print(f"Written to: {args.output}")
     print("Binary round-trip check passed.")
 
-    if args.age:
-        lifecycle_path = Path(args.output).with_suffix(
-            ".lifecycle.bin"
-        )
-        writeLifecycle(lifecycle_path)
-
-        
 if __name__ == "__main__":
     main()
 
