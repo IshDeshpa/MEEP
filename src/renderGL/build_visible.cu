@@ -8,6 +8,7 @@
 #include "state/visual.hpp"
 #include <cuda_runtime_api.h>
 #include <cstdint>
+#include <cmath>
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
@@ -22,6 +23,22 @@ __global__ void fillInstances(
     CellInstance *visible_instances, 
     unsigned world_sz
 );
+// One top-face cube per (x, z) in a square of side floor_side centered on the
+// player (origin x0, z0), one layer below the visible world.
+__global__ void fillFloorInstances(
+    CellInstance *floor_instances,
+    unsigned floor_ct,
+    int x0,
+    int z0,
+    unsigned floor_side
+){
+  unsigned ind = blockIdx.x * blockDim.x + threadIdx.x;
+  if(ind >= floor_ct) return;
+
+  const Coord c(x0 + static_cast<int>(ind / floor_side), -1, z0 + static_cast<int>(ind % floor_side));
+  const uint8_t top_face = static_cast<uint8_t>(1u << static_cast<unsigned>(Direction::Y_PLUS));
+  floor_instances[ind] = {c, PADDING_FLOOR_COLOR, top_face};
+}
 
 DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
   // 1)
@@ -55,18 +72,29 @@ DeviceBufferPtr<CellInstance> RendererGL::buildVisibleCells(WorldState &ws){
   unsigned visible_ct = meep::scan::selected(visibility_flags, offsets, world_size, render_stream);
   KERNEL_CHECK_STREAM(this->render_stream);
 
-  if(visible_ct == 0){
-    return nullptr;
-  }
-
   // (3)
-  auto visible_instances = std::make_unique<DeviceBuffer<CellInstance>>(visible_ct);
+  // The floor is always drawn, so it follows the visible cells in the same buffer.
+  const unsigned floor_side = 2 * RENDER_DISTANCE + 1;
+  const unsigned floor_ct = floor_side * floor_side;
+  auto visible_instances = std::make_unique<DeviceBuffer<CellInstance>>(visible_ct + floor_ct);
   fillInstances<<<blocks, threads_per_block, 0, this->render_stream>>>(
     snapshot,
     face_masks.data(),
     offsets.data(),
     visible_instances->data(),
     static_cast<unsigned>(world_size)
+  );
+  KERNEL_CHECK_STREAM(this->render_stream);
+
+  const unsigned floor_blocks = (floor_ct + threads_per_block - 1) / threads_per_block;
+  const int floor_x0 = static_cast<int>(std::floor(player_pos.x)) - static_cast<int>(RENDER_DISTANCE);
+  const int floor_z0 = static_cast<int>(std::floor(player_pos.z)) - static_cast<int>(RENDER_DISTANCE);
+  fillFloorInstances<<<floor_blocks, threads_per_block, 0, this->render_stream>>>(
+    visible_instances->data() + visible_ct,
+    floor_ct,
+    floor_x0,
+    floor_z0,
+    floor_side
   );
   KERNEL_CHECK_STREAM(this->render_stream);
 
