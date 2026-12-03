@@ -49,11 +49,13 @@ space := $(empty) $(empty)
 comma := ,
 hash := \#
 
+ALL_FEATURES := $(FEATURES),$(EXTRA_FEATURES)
+
 FEATURE_LIST := $(sort \
-    $(filter-out age sym prob AGE SYM PROB,$(subst $(comma),$(space),$(FEATURES))) \
-    $(if $(filter age AGE,$(subst $(comma),$(space),$(FEATURES))),AGE) \
-    $(if $(filter sym SYM,$(subst $(comma),$(space),$(FEATURES))),SYMMETRY) \
-    $(if $(filter prob PROB,$(subst $(comma),$(space),$(FEATURES))),PROBABILITY))
+    $(filter-out age sym prob AGE SYM PROB,$(subst $(comma),$(space),$(ALL_FEATURES))) \
+    $(if $(filter age AGE,$(subst $(comma),$(space),$(ALL_FEATURES))),AGE) \
+    $(if $(filter sym SYM,$(subst $(comma),$(space),$(ALL_FEATURES))),SYMMETRY) \
+    $(if $(filter prob PROB,$(subst $(comma),$(space),$(ALL_FEATURES))),PROBABILITY))
 FEATURE_FLAGS := $(addsuffix =1,$(addprefix -DMEEP_FEATURE_,$(FEATURE_LIST)))
 
 # Simulation features select the generator arguments and LUT filename.
