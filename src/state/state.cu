@@ -42,10 +42,37 @@ __global__ static void gatherActiveTiles(DeviceWorldView buffers, uint32_t tile_
 
 #endif
 
-__device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase);
+#if MEEP_FEATURE_PROBABILITY
+
+#define MEEP_PROB_PARAM , uint32_t probability_key
+#define MEEP_PROB_ARG , probability_key
+
+// Different tiles get different random sequences.
+#define MEEP_PROB_TILE_ARG \
+    , (probability_key ^ probabilityHash(tile_id))
+
+__device__ __forceinline__
+static uint32_t probabilityHash(uint32_t value) {
+    value ^= value >> 16;
+    value *= 0x7FEB352Du;
+    value ^= value >> 15;
+    value *= 0x846CA68Bu;
+    value ^= value >> 16;
+    return value;
+}
+
+#else
+
+#define MEEP_PROB_PARAM
+#define MEEP_PROB_ARG
+#define MEEP_PROB_TILE_ARG
+
+#endif
+
+__device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase MEEP_PROB_PARAM);
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
-                                  uint32_t face_phase MEEP_AGE_PARAM);
+                                  uint32_t face_phase MEEP_AGE_PARAM MEEP_PROB_PARAM);
 
 static_assert(FACE_TRANSITION && !CUBE_TRANSITION,
               "Only face transitions are implemented");
@@ -643,10 +670,12 @@ void DeviceWorldView::writeTile(Coord c, const CubeTile& tile) const noexcept {
               static_cast<uint32_t>(c.z), tile);
 }
 
+
 void WorldState::updateWorld(std::size_t tick, LUT& lut) {
-    const uint32_t tile_phase = (tick >> 1) & 1; // Partition origin offset: 0 or 1.
-    const uint32_t face_phase = tick & 1;        // 0: x faces, 1: z faces.
+    const uint32_t tile_phase = (tick >> 1) & 1;
+    const uint32_t face_phase = tick & 1;
     const uint32_t tile_count = device_view.tileCount(tile_phase);
+
 #ifdef MEEP_FEATURE_TILEMAJOR
     pending_phase = tile_phase;
 #endif
@@ -654,16 +683,32 @@ void WorldState::updateWorld(std::size_t tick, LUT& lut) {
     if (tile_count == 0)
         return;
 
-    const uint32_t blocks = 1 + (tile_count - 1) / THREADS_PER_BLOCK;
+    const uint32_t blocks =
+        1 + (tile_count - 1) / THREADS_PER_BLOCK;
+
 #if MEEP_FEATURE_AGE
-    const uint32_t age_step = (tick % AGE_TICK_PERIOD) == 0;
-#endif
+    const uint32_t age_step =
+        (tick % AGE_TICK_PERIOD) == 0;
+
 #if MEEP_FEATURE_PROBABILITY
-const uint32_t age_epoch = static_cast<uint32_t>(tick / AGE_TICK_PERIOD);
+    const uint32_t age_epoch =
+        static_cast<uint32_t>(tick / AGE_TICK_PERIOD);
 #endif
+#endif
+
+#if MEEP_FEATURE_PROBABILITY
+    const uint32_t probability_key =
+        static_cast<uint32_t>(tick);
+#endif
+
     updateTile<<<blocks, THREADS_PER_BLOCK, 0, world_tick_stream>>>(
-        device_view, lut.deviceView(), tile_count, tile_phase, face_phase MEEP_AGE_ARG);
-    CUDA_CHECK(cudaGetLastError()); // Checks submission, not GPU completion.
+        device_view,
+        lut.deviceView(),
+        tile_count,
+        tile_phase,
+        face_phase MEEP_AGE_ARG MEEP_PROB_ARG);
+
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void WorldState::waitForTick() {
@@ -746,7 +791,7 @@ __device__ __forceinline__ static uint64_t tileToBits(const CubeTile& tile) {
 
 // One tile step: aging (AGE), then the face transition.
 __device__ __forceinline__ static CubeTile advanceTile(DeviceLUTView lut, CubeTile tile,
-                                                      uint32_t face_phase MEEP_AGE_PARAM) {
+                                                      uint32_t face_phase MEEP_AGE_PARAM MEEP_PROB_PARAM) {
 #if MEEP_FEATURE_AGE
     /// Increment ages and attempt lifecycle transitions only on aging events.
     if (age_step) {
@@ -757,7 +802,7 @@ __device__ __forceinline__ static CubeTile advanceTile(DeviceLUTView lut, CubeTi
         #endif
     }
 #endif
-    return stateTransition(lut, tile, face_phase);
+    return stateTransition(lut, tile, face_phase MEEP_PROB_ARG);
 }
 
 #if MEEP_FEATURE_AGE && defined(MEEP_FEATURE_DIRTY) && !defined(MEEP_FEATURE_TILEMAJOR)
@@ -819,13 +864,13 @@ __device__ __forceinline__ static uint64_t gatherTileBits(
 
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
-                                  uint32_t face_phase MEEP_AGE_PARAM) {
+                                  uint32_t face_phase MEEP_AGE_PARAM MEEP_PROB_PARAM) {
     const uint32_t tile_id = blockIdx.x * blockDim.x + threadIdx.x;
     // No early return: every lane must reach the warp ballot below.
     const bool in_range = tile_id < tile_count;
 #ifdef MEEP_FEATURE_DIRTY
     // Inactive tiles are already current in tiles[tile_phase]: skip them.
-    const bool active = in_range && buffers.checkTileDirty(tile_id);
+    const bool active = in_range && (MEEP_FEATURE_PROBABILITY || buffers.checkTileDirty(tile_id));
     bool dirty = false;
 #else
     const bool active = in_range;
@@ -846,7 +891,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
             before = loadTileBits(own, tile_id);
         }
         const CubeTile tile = bitsToTile(before);
-        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_TILE_ARG);
+        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_TILE_ARG MEEP_PROB_TILE_ARG);
         const uint64_t after = tileToBits(next_tile);
         // The gather tick must write: tiles[tile_phase] may hold stale cells.
         if (face_phase == 0 || after != before)
@@ -878,13 +923,13 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 // In place: a phase's tiles are disjoint, so no thread sees a partial update.
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
-                                  uint32_t face_phase MEEP_AGE_PARAM) {
+                                  uint32_t face_phase MEEP_AGE_PARAM MEEP_PROB_PARAM) {
     const uint32_t tile_id = blockIdx.x * blockDim.x + threadIdx.x;
     // No early return: every lane must reach the warp ballot below.
     const bool in_range = tile_id < tile_count;
 #ifdef MEEP_FEATURE_DIRTY
     // Inactive tiles are already current in place: skip reads and writes.
-    const bool active = in_range && buffers.checkTileDirty(tile_id);
+    const bool active = in_range && (MEEP_FEATURE_PROBABILITY || buffers.checkTileDirty(tile_id));
     bool dirty = false;
 #else
     const bool active = in_range;
@@ -898,7 +943,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                            static_cast<int>(2 * ty + tile_phase) - 1,
                            static_cast<int>(2 * tz + tile_phase) - 1);
         const CubeTile tile = buffers.readTile(origin);
-        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_TILE_ARG);
+        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_TILE_ARG MEEP_PROB_TILE_ARG);
         // Unchanged tiles (any byte, state bits included) need no store.
         if (tileToBits(next_tile) != tileToBits(tile))
             buffers.writeTile(origin, next_tile);
@@ -912,6 +957,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     }
 
 #ifdef MEEP_FEATURE_DIRTY
+    dirty = in_range;
     uint32_t* dirty_next = tile_phase == 0 ? buffers.phase0_dirty_next : buffers.phase1_dirty_next;
     const unsigned ballot = __ballot_sync(0xffffffffu, dirty);
     // Lane 0 is in range whenever any lane of its warp is.
@@ -925,52 +971,62 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 }
 #endif // buffer model
 
-__device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase) {
-    // Unpacked faces overwrite only their own cells.
+__device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase MEEP_PROB_PARAM) {
+
     CubeTile next_tile = tile;
 
-    if (face_phase == 0) { // X faces
-        const FaceETile face_0 = packFace(tile, 2, 3, 0, 1);
-        const FaceETile face_1 = packFace(tile, 6, 7, 4, 5);
+    #pragma unroll
+    for (unsigned face = 0; face < 2; ++face) {
+        unsigned tl, tr, bl, br;
+
+        if (face_phase == 0) {
+            // X faces.
+            tl = face == 0 ? 2 : 6;
+            tr = face == 0 ? 3 : 7;
+            bl = face == 0 ? 0 : 4;
+            br = face == 0 ? 1 : 5;
+        } else {
+            // Z faces.
+            tl = face == 0 ? 3 : 2;
+            tr = face == 0 ? 7 : 6;
+            bl = face == 0 ? 1 : 0;
+            br = face == 0 ? 5 : 4;
+        }
+
+        const FaceETile input =
+            packFace(tile, tl, tr, bl, br);
+
+#if MEEP_FEATURE_PROBABILITY
+        // Separate random choices for the two faces.
+        const unsigned roll = probabilityHash(
+            probability_key ^
+            (face == 0 ? 0xD1B54A35u : 0x94D049BBu)
+        ) & (PROBABILITY_SCALE - 1u);
+
+        const AgeLUTEntry selected =
+            lut.lookupProbability(input, roll);
 
 #if MEEP_FEATURE_AGE
         unpackAgeFace(
-            lut.lookupAge(face_0),
-            tile, next_tile, 2, 3, 0, 1);
-
-        unpackAgeFace(
-            lut.lookupAge(face_1),
-            tile, next_tile, 6, 7, 4, 5);
+            selected, tile, next_tile, tl, tr, bl, br);
 #else
         unpackFace(
-            lut.lookup(face_0),
-            next_tile, 2, 3, 0, 1);
-
-        unpackFace(
-            lut.lookup(face_1),
-            next_tile, 6, 7, 4, 5);
+            static_cast<FaceETile>(selected),
+            next_tile, tl, tr, bl, br);
 #endif
 
-    } else { // Z faces
-        const FaceETile face_0 = packFace(tile, 3, 7, 1, 5);
-        const FaceETile face_1 = packFace(tile, 2, 6, 0, 4);
+#else
 
 #if MEEP_FEATURE_AGE
         unpackAgeFace(
-            lut.lookupAge(face_0),
-            tile, next_tile, 3, 7, 1, 5);
-
-        unpackAgeFace(
-            lut.lookupAge(face_1),
-            tile, next_tile, 2, 6, 0, 4);
+            lut.lookupAge(input),
+            tile, next_tile, tl, tr, bl, br);
 #else
         unpackFace(
-            lut.lookup(face_0),
-            next_tile, 3, 7, 1, 5);
+            lut.lookup(input),
+            next_tile, tl, tr, bl, br);
+#endif
 
-        unpackFace(
-            lut.lookup(face_1),
-            next_tile, 2, 6, 0, 4);
 #endif
     }
 

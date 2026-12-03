@@ -9,6 +9,7 @@
 // Four material IDs: top-left, top-right, bottom-left, bottom-right.
 using FaceETile = std::uint16_t;
 using AgeLUTEntry = std::uint32_t;
+using ProbabilityLUTEntry = std::uint64_t;
 
 #ifndef MEEP_FEATURE_AGE
 #define MEEP_FEATURE_AGE 0
@@ -22,7 +23,7 @@ using AgeLUTEntry = std::uint32_t;
 #define MEEP_FEATURE_SYMMETRY 0
 #endif
 
-#if MEEP_FEATURE_PROBABILITY
+#if MEEP_FEATURE_AGE && MEEP_FEATURE_PROBABILITY
 // Codes 0–3: 12.5%, 25%, 50%, 75%; code 4: always.
 MEEP_HOST_DEVICE unsigned lifecycleProbability(unsigned element);
 #endif
@@ -86,6 +87,22 @@ MEEP_HOST_DEVICE unsigned lifecycleNext(unsigned element);
 MEEP_DEVICE std::uint32_t lifecycleEntries4(std::uint32_t elements);
 #endif
 
+#if MEEP_FEATURE_PROBABILITY
+
+inline constexpr unsigned PROBABILITY_BITS = 2;
+inline constexpr unsigned PROBABILITY_SCALE = 8;
+inline constexpr unsigned PROBABILITY_HEADER_BYTES = 16;
+
+// Each outcome contains elements and, optionally, age origins.
+inline constexpr unsigned PROBABILITY_OUTCOME_BITS =
+    FACE_ELEMENT_BITS +
+    (MEEP_FEATURE_AGE ? CELLS_PER_FACE * ORIGIN_BITS : 0);
+
+inline constexpr ProbabilityLUTEntry PROBABILITY_OUTCOME_MASK =
+    (ProbabilityLUTEntry{1} << PROBABILITY_OUTCOME_BITS) - 1;
+
+#endif
+
 constexpr FaceETile cell0 = 0xF000;
 constexpr FaceETile cell1 = 0x0F00;
 constexpr FaceETile cell2 = 0x00F0;
@@ -97,6 +114,9 @@ struct DeviceLUTView;
 struct LUT {
     FaceETile* d_lut = nullptr;
     AgeLUTEntry* d_age_lut = nullptr;
+    #if MEEP_FEATURE_PROBABILITY
+    ProbabilityLUTEntry* d_probability_lut = nullptr;
+    #endif
 
     bool symmetry = false;
     bool age = false;
@@ -115,6 +135,15 @@ struct DeviceLUTView {
 
     const AgeLUTEntry* age_lut = nullptr;
     bool age = false;
+
+    #if MEEP_FEATURE_PROBABILITY
+    const ProbabilityLUTEntry* probability_lut = nullptr;
+
+    // roll is 0–7. Returns the selected outcome in input orientation.
+    // Without AGE, only the lower 16 bits contain output elements.
+    MEEP_HOST_DEVICE
+    AgeLUTEntry lookupProbability(FaceETile index, unsigned roll);
+    #endif
 
     // Existing no-age lookup.
     MEEP_HOST_DEVICE FaceETile lookup(FaceETile index);

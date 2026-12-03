@@ -7,7 +7,7 @@
 #include <cuda_runtime.h>
 #include <fstream>
 #include <filesystem>
-#include <vector>
+#include <array>
 
 // Face: material IDs in tl, tr, bl, br order.
 LUT::LUT(const char* f) : d_lut(nullptr), d_age_lut(nullptr), symmetry(false), age(false) {
@@ -16,6 +16,122 @@ LUT::LUT(const char* f) : d_lut(nullptr), d_age_lut(nullptr), symmetry(false), a
     if (!std::filesystem::exists(path)) {
         throw std::runtime_error("LUT file does not exist: " + path.string());
     }
+
+    #if MEEP_FEATURE_PROBABILITY
+    {
+        // Matches Python's <4sBBBBI4B header.
+        constexpr std::uint32_t entries =
+            MEEP_FEATURE_SYMMETRY
+                ? SYMMETRY_LUT_ELEMS
+                : FACE_LUT_ELEMS;
+
+        constexpr unsigned flags =
+            (MEEP_FEATURE_AGE ? 1u : 0u) |
+            (MEEP_FEATURE_SYMMETRY ? 2u : 0u);
+
+        const std::array<unsigned char, PROBABILITY_HEADER_BYTES>
+            expected_header = {
+                'M', 'P', 'R', 'B',
+                1,                              // Version.
+                static_cast<unsigned char>(flags),
+                sizeof(ProbabilityLUTEntry),    // Entry bytes.
+                PROBABILITY_SCALE,
+                static_cast<unsigned char>(entries),
+                static_cast<unsigned char>(entries >> 8),
+                static_cast<unsigned char>(entries >> 16),
+                static_cast<unsigned char>(entries >> 24),
+                1, 2, 4, 6                     // Thresholds out of 8.
+            };
+
+        constexpr std::size_t payload_bytes =
+            entries * sizeof(ProbabilityLUTEntry);
+
+        constexpr std::size_t expected_bytes =
+            PROBABILITY_HEADER_BYTES + payload_bytes;
+
+        if (std::filesystem::file_size(path) != expected_bytes) {
+            throw std::runtime_error(
+                "Probability LUT has incorrect size: " +
+                path.string());
+        }
+
+        std::ifstream probability_file(path, std::ios::binary);
+
+        if (!probability_file) {
+            throw std::runtime_error(
+                "Failed to open probability LUT: " +
+                path.string());
+        }
+
+        std::array<unsigned char, PROBABILITY_HEADER_BYTES>
+            header{};
+
+        if (!probability_file.read(
+                reinterpret_cast<char*>(header.data()),
+                static_cast<std::streamsize>(header.size()))) {
+            throw std::runtime_error(
+                "Failed to read probability LUT header: " +
+                path.string());
+        }
+
+        if (header != expected_header) {
+            throw std::runtime_error(
+                "Probability LUT header does not match "
+                "this build's age/symmetry settings or format: " +
+                path.string());
+        }
+
+        // Python exports little-endian entries.
+        std::vector<unsigned char> payload(payload_bytes);
+
+        if (!probability_file.read(
+                reinterpret_cast<char*>(payload.data()),
+                static_cast<std::streamsize>(payload.size()))) {
+            throw std::runtime_error(
+                "Failed to read probability LUT entries: " +
+                path.string());
+        }
+
+        std::vector<ProbabilityLUTEntry> host_entries(entries);
+
+        for (std::uint32_t i = 0; i < entries; ++i) {
+            ProbabilityLUTEntry entry = 0;
+
+            for (unsigned byte = 0;
+                 byte < sizeof(ProbabilityLUTEntry); ++byte) {
+                entry |= ProbabilityLUTEntry{
+                    payload[i * sizeof(ProbabilityLUTEntry) + byte]
+                } << (8 * byte);
+            }
+
+            host_entries[i] = entry;
+        }
+
+        age = MEEP_FEATURE_AGE != 0;
+        symmetry = MEEP_FEATURE_SYMMETRY != 0;
+
+        try {
+            CUDA_CHECK(cudaMalloc(
+                &d_probability_lut, payload_bytes));
+
+            CUDA_CHECK(cudaMemcpy(
+                d_probability_lut,
+                host_entries.data(),
+                payload_bytes,
+                cudaMemcpyHostToDevice));
+        } catch (...) {
+            if (d_probability_lut)
+                cudaFree(d_probability_lut);
+
+            d_probability_lut = nullptr;
+            throw;
+        }
+
+        // Probability builds finish here.
+        // Other builds use the existing deterministic loader below.
+        return;
+    }
+    #endif
 
     const auto file_bytes = std::filesystem::file_size(path);
 
@@ -88,10 +204,26 @@ LUT::LUT(const char* f) : d_lut(nullptr), d_age_lut(nullptr), symmetry(false), a
 LUT::~LUT() {
     if (d_lut) cudaFree(d_lut);
     if (d_age_lut) cudaFree(d_age_lut);
+
+    #if MEEP_FEATURE_PROBABILITY
+    if (d_probability_lut) cudaFree(d_probability_lut);
+    #endif
+
 }
 
 DeviceLUTView LUT::deviceView() const {
-    return {d_lut, symmetry, d_age_lut, age};
+    DeviceLUTView view{};
+
+    view.lut = d_lut;
+    view.symmetry = symmetry;
+    view.age_lut = d_age_lut;
+    view.age = age;
+
+#if MEEP_FEATURE_PROBABILITY
+    view.probability_lut = d_probability_lut;
+#endif
+
+    return view;
 }
 
 MEEP_HOST_DEVICE
@@ -214,6 +346,112 @@ AgeLUTEntry DeviceLUTView::lookupAge(FaceETile index) {
 }
 
 #endif
+
+#if MEEP_FEATURE_PROBABILITY
+
+MEEP_HOST_DEVICE
+AgeLUTEntry DeviceLUTView::lookupProbability(
+    FaceETile index,
+    unsigned roll) {
+
+    unsigned table_index = index;
+
+#if MEEP_FEATURE_SYMMETRY
+    constexpr unsigned mask = LUT_ELEMENT_COUNT - 1;
+    constexpr unsigned bits = ELEMENT_ID_BITS;
+
+    const unsigned a = (index >> (3 * bits)) & mask;
+    const unsigned b = (index >> (2 * bits)) & mask;
+    const unsigned c = (index >> bits) & mask;
+    const unsigned d = index & mask;
+
+    unsigned left = a * LUT_ELEMENT_COUNT + c;
+    unsigned right = b * LUT_ELEMENT_COUNT + d;
+
+    const bool was_mirrored = left > right;
+
+    if (was_mirrored) {
+        const unsigned temporary = left;
+        left = right;
+        right = temporary;
+    }
+
+    table_index = right * (right + 1) / 2 + left;
+#endif
+
+    const ProbabilityLUTEntry entry =
+        probability_lut[table_index];
+
+    constexpr unsigned code_shift =
+        2 * PROBABILITY_OUTCOME_BITS;
+
+    const unsigned code = static_cast<unsigned>(
+        (entry >> code_shift) &
+        ((1u << PROBABILITY_BITS) - 1u));
+
+    // Threshold bytes: 1, 2, 4, 6 out of 8.
+    constexpr std::uint32_t thresholds = 0x06040201u;
+
+    const unsigned threshold =
+        (thresholds >> (8 * code)) & 0xFFu;
+
+    // Below threshold selects A; otherwise selects B.
+    const bool choose_b =
+        (roll & (PROBABILITY_SCALE - 1u)) >= threshold;
+
+    const unsigned outcome_shift =
+        choose_b ? PROBABILITY_OUTCOME_BITS : 0;
+
+    AgeLUTEntry output = static_cast<AgeLUTEntry>(
+        (entry >> outcome_shift) & PROBABILITY_OUTCOME_MASK);
+
+#if MEEP_FEATURE_SYMMETRY
+    if (was_mirrored) {
+        const FaceETile elements =
+            static_cast<FaceETile>(output);
+
+        const FaceETile mirrored_elements =
+            static_cast<FaceETile>(
+                ((elements & cell0) >> ELEMENT_ID_BITS) |
+                ((elements & cell1) << ELEMENT_ID_BITS) |
+                ((elements & cell2) >> ELEMENT_ID_BITS) |
+                ((elements & cell3) << ELEMENT_ID_BITS)
+            );
+
+#if MEEP_FEATURE_AGE
+        const AgeLUTEntry origins = output >> FACE_ELEMENT_BITS;
+        AgeLUTEntry mirrored_origins = 0;
+
+        for (unsigned position = 0;
+             position < CELLS_PER_FACE; ++position) {
+
+            const unsigned mirrored_position = position ^ 1u;
+
+            unsigned origin =
+                (origins >> (mirrored_position * ORIGIN_BITS))
+                & ORIGIN_MASK;
+
+            // Reflect the input source as well as output position.
+            if (origin < CELLS_PER_FACE)
+                origin ^= 1u;
+
+            mirrored_origins |=
+                AgeLUTEntry{origin} << (position * ORIGIN_BITS);
+        }
+
+        output = AgeLUTEntry{mirrored_elements}
+               | (mirrored_origins << FACE_ELEMENT_BITS);
+#else
+        output = mirrored_elements;
+#endif
+    }
+#endif
+
+    return output;
+}
+
+#endif // MEEP_FEATURE_PROBABILITY
+
 
 __host__ __device__
 FaceETile packFace(const CubeTile& tile, unsigned tl, unsigned tr,

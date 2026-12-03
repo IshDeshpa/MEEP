@@ -85,6 +85,9 @@ int GameWindow::keySlot(int key) {
   if (key == GLFW_KEY_LEFT_SHIFT) return 16;
   if (key == GLFW_KEY_RIGHT_SHIFT) return 17;
 
+  if (key == GLFW_KEY_LEFT_CONTROL) return 18;
+  if (key == GLFW_KEY_RIGHT_CONTROL) return 19;
+
   return key >= 0 && key < 256 ? key : -1;
 }
 
@@ -625,6 +628,31 @@ void GameWindow::drawSliders(double render_tps) {
   }
 
   ImGui::End();
+  
+  if (captured.load(std::memory_order_relaxed)) {
+    const ImGuiViewport *viewport = ImGui::GetMainViewport();
+
+    const ImVec2 center(
+        viewport->Pos.x + viewport->Size.x * 0.5F,
+        viewport->Pos.y + viewport->Size.y * 0.5F);
+
+    ImDrawList *draw = ImGui::GetForegroundDrawList();
+
+    constexpr float arm = 8.0F;
+    const ImU32 outline = IM_COL32(0, 0, 0, 220);
+    const ImU32 color = IM_COL32(255, 255, 255, 240);
+
+    const ImVec2 left(center.x - arm, center.y);
+    const ImVec2 right(center.x + arm, center.y);
+    const ImVec2 top(center.x, center.y - arm);
+    const ImVec2 bottom(center.x, center.y + arm);
+
+    draw->AddLine(left, right, outline, 3.0F);
+    draw->AddLine(top, bottom, outline, 3.0F);
+    draw->AddLine(left, right, color, 3.0F);
+    draw->AddLine(top, bottom, color, 3.0F);
+  }
+
   ImGui::Render();
 
   bindFramebuffer();
