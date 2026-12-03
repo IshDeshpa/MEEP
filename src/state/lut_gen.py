@@ -8,6 +8,7 @@
 # 4. gen and export lut into bin file
 import sys
 import argparse
+import struct
 from enum import IntEnum
 
 # -----------
@@ -23,9 +24,6 @@ def parseArgs():
     parser.add_argument("--prob", action="store_true")
 
     args = parser.parse_args()
-
-    if args.prob:
-        parser.error("prob not implem yet :(")
 
     return args
 
@@ -266,7 +264,12 @@ def diagonalFlow(elems, moved, origins=None):
         if outputs[straight] == Elem.AIR:
             continue
         # no diagonal space
-        if outputs[diagonal] != Elem.AIR:
+        if outputs[source] in liquids:
+            if outputs[diagonal] not in (
+                Elem.AIR, Elem.HOTAIR, Elem.STEAM
+            ):
+                continue
+        elif outputs[diagonal] != Elem.AIR:
             continue
 
         outputs[source], outputs[diagonal] = (
@@ -636,35 +639,236 @@ def generateProbabilityLUT(with_age=False):
 
     return entries
 
+def generateSymProbabilityLUT(entries, with_age=False):
+    mirror_entry = mirrorAgeEntry if with_age else mirrorTile
+    compact = [None] * SYMMETRY_ENTRY_COUNT
+
+    for tile, (normal, drifted, code) in enumerate(entries):
+        index, was_mirrored = symmetryIndex(tile)
+
+        if was_mirrored:
+            normal = mirror_entry(normal)
+            drifted = mirror_entry(drifted)
+
+        entry = (normal, drifted, code)
+
+        if compact[index] is None:
+            compact[index] = entry
+        elif compact[index] != entry:
+            raise ValueError(
+                f"Probability symmetry mismatch: 0x{tile:04X}"
+            )
+
+    assert all(entry is not None for entry in compact)
+
+    # Reconstruct each original entry.
+    for tile, expected in enumerate(entries):
+        index, was_mirrored = symmetryIndex(tile)
+        normal, drifted, code = compact[index]
+
+        if was_mirrored:
+            normal = mirror_entry(normal)
+            drifted = mirror_entry(drifted)
+
+        assert (normal, drifted, code) == expected, (
+            f"Probability reconstruction failed: 0x{tile:04X}"
+        )
+
+    print("All probability symmetry reconstruction checks passed.")
+    return compact
+
+def probabilityOutcomeBits(with_age=False):
+    if with_age:
+        return FACE_ELEMENT_BITS + CELLS_PER_FACE * ORIGIN_BITS
+
+    return FACE_ELEMENT_BITS
+
+
+def packProbabilityEntry(normal, drifted, code, with_age=False):
+    outcome_bits = probabilityOutcomeBits(with_age)
+    outcome_limit = 1 << outcome_bits
+
+    if not 0 <= normal < outcome_limit:
+        raise ValueError("Normal outcome does not fit")
+
+    if not 0 <= drifted < outcome_limit:
+        raise ValueError("Drift outcome does not fit")
+
+    if not 0 <= code < (1 << PROBABILITY_BITS):
+        raise ValueError("Invalid probability code")
+
+    return (
+        normal
+        | (drifted << outcome_bits)
+        | (code << (2 * outcome_bits))
+    )
+
+
+def unpackProbabilityEntry(entry, with_age=False):
+    outcome_bits = probabilityOutcomeBits(with_age)
+    outcome_mask = (1 << outcome_bits) - 1
+    code_mask = (1 << PROBABILITY_BITS) - 1
+
+    normal = entry & outcome_mask
+    drifted = (entry >> outcome_bits) & outcome_mask
+    code = (entry >> (2 * outcome_bits)) & code_mask
+
+    return normal, drifted, code
+
+
+PROBABILITY_ENTRY_BYTES = 8
+
+# Magic, version, flags, entry bytes, probability scale,
+# entry count, and four probability thresholds.
+PROBABILITY_HEADER = struct.Struct("<4sBBBBI4B")
+
+
+def probabilityHeader(entry_count, with_age=False, symmetry=False):
+    flags = int(with_age) | (int(symmetry) << 1)
+
+    return PROBABILITY_HEADER.pack(
+        b"MPRB",
+        1,
+        flags,
+        PROBABILITY_ENTRY_BYTES,
+        PROBABILITY_SCALE,
+        entry_count,
+        *PROBABILITY_THRESHOLDS,
+    )
+
+
+def writeProbabilityLUT(
+    entries, filename, with_age=False, symmetry=False
+):
+    header = probabilityHeader(
+        len(entries), with_age, symmetry
+    )
+
+    with open(filename, "wb") as file:
+        file.write(header)
+
+        for normal, drifted, code in entries:
+            packed = packProbabilityEntry(
+                normal, drifted, code, with_age=with_age
+            )
+
+            file.write(packed.to_bytes(
+                PROBABILITY_ENTRY_BYTES,
+                byteorder="little",
+            ))
+
+
+def readProbabilityLUT(
+    filename, expected_entries, with_age=False, symmetry=False
+):
+    with open(filename, "rb") as file:
+        data = file.read()
+
+    expected_header = probabilityHeader(
+        expected_entries, with_age, symmetry
+    )
+
+    expected_bytes = (
+        PROBABILITY_HEADER.size
+        + expected_entries * PROBABILITY_ENTRY_BYTES
+    )
+
+    if len(data) != expected_bytes:
+        raise ValueError(
+            f"Expected {expected_bytes} bytes, got {len(data)}"
+        )
+
+    if data[:PROBABILITY_HEADER.size] != expected_header:
+        raise ValueError("Probability LUT header mismatch")
+
+    return [
+        unpackProbabilityEntry(
+            int.from_bytes(
+                data[i:i + PROBABILITY_ENTRY_BYTES],
+                byteorder="little",
+            ),
+            with_age=with_age,
+        )
+        for i in range(
+            PROBABILITY_HEADER.size,
+            len(data),
+            PROBABILITY_ENTRY_BYTES,
+        )
+    ]
+
 def main():
     args = parseArgs()
-    outputs = generateLUT(with_age=args.age)
 
-    if args.sym:
-        stored_outputs = generateSymLUT(
-            outputs, with_age=args.age
+    if args.prob:
+        outputs = generateProbabilityLUT(with_age=args.age)
+
+        if args.sym:
+            stored_outputs = generateSymProbabilityLUT(
+                outputs, with_age=args.age
+            )
+        else:
+            stored_outputs = outputs
+
+        writeProbabilityLUT(
+            stored_outputs,
+            args.output,
+            with_age=args.age,
+            symmetry=args.sym,
         )
-        verifySymmetryLUT(
-            outputs, stored_outputs, with_age=args.age
+
+        loaded = readProbabilityLUT(
+            args.output,
+            len(stored_outputs),
+            with_age=args.age,
+            symmetry=args.sym,
         )
+
+        total_bytes = (
+            PROBABILITY_HEADER.size
+            + len(stored_outputs) * PROBABILITY_ENTRY_BYTES
+        )
+
     else:
-        stored_outputs = outputs
+        # Preserve the existing deterministic formats.
+        outputs = generateLUT(with_age=args.age)
 
-    entry_bytes = 4 if args.age else 2
+        if args.sym:
+            stored_outputs = generateSymLUT(
+                outputs, with_age=args.age
+            )
+            verifySymmetryLUT(
+                outputs, stored_outputs, with_age=args.age
+            )
+        else:
+            stored_outputs = outputs
 
-    writeLUT(stored_outputs, args.output, entry_bytes)
+        entry_bytes = 4 if args.age else 2
 
-    loaded = readLUT(
-        args.output, len(stored_outputs), entry_bytes
-    )
+        writeLUT(stored_outputs, args.output, entry_bytes)
+
+        loaded = readLUT(
+            args.output, len(stored_outputs), entry_bytes
+        )
+
+        total_bytes = len(stored_outputs) * entry_bytes
+
     assert loaded == stored_outputs
 
-    print(
-        f"Wrote {args.output}: "
-        f"{len(stored_outputs)} entries, "
-        f"{len(stored_outputs) * entry_bytes} bytes"
-    )
+    print(f"Mode: {'symmetry' if args.sym else 'full'}")
+    print(f"Age metadata: {args.age}")
+    print(f"Probability: {args.prob}")
+    print(f"Entries: {len(stored_outputs)}")
+    print(f"Bytes: {total_bytes}")
+    print(f"Written to: {args.output}")
+    print("Binary round-trip check passed.")
 
+    if args.age:
+        lifecycle_path = Path(args.output).with_suffix(
+            ".lifecycle.bin"
+        )
+        writeLifecycle(lifecycle_path)
+
+        
 if __name__ == "__main__":
     main()
 
