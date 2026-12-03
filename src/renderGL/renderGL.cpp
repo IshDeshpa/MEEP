@@ -28,6 +28,7 @@ void renderTick(std::stop_token stop_token, GameWindow &window,
 
   while (!stop_token.stop_requested()) {
     const auto start = Clock::now();
+    window.updateFrameSize();
     window.bindFramebuffer();
 
     glClearColor(25/255.0f, 25/255.0f, 25/255.0f, 1.0f);

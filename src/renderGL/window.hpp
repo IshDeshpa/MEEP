@@ -34,11 +34,9 @@ public:
   void initGL();
   void shutdownGL();
   void bindFramebuffer();
+  void updateFrameSize();
+  std::pair<int, int> frameSize() const { return {frame_width, frame_height}; }
   void present(RendererGL &renderer, double render_tps);
-
-  std::pair<int, int> frameSize() const {
-    return {framebuffer_width.load(), framebuffer_height.load()};
-  }
 
   bool isGLContextCurrent() const;
 
@@ -169,6 +167,8 @@ private:
 
   std::thread::id gl_thread;
 
+  int frame_width = 0;
+  int frame_height = 0;
   std::atomic<int> framebuffer_width{0};
   std::atomic<int> framebuffer_height{0};
 
@@ -205,9 +205,9 @@ private:
   std::vector<UIEvent> ui_events;
 
   std::atomic<float> ui_left{10};
-  std::atomic<float> ui_top{10};
+  std::atomic<float> ui_top{45};
   std::atomic<float> ui_right{310};
-  std::atomic<float> ui_bottom{110};
+  std::atomic<float> ui_bottom{145};
 
   std::mutex sliders_mutex;
   std::vector<std::function<void()>> sliders;
