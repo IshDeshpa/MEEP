@@ -898,7 +898,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                            static_cast<int>(2 * ty + tile_phase) - 1,
                            static_cast<int>(2 * tz + tile_phase) - 1);
         const CubeTile tile = buffers.readTile(origin);
-        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_ARG);
+        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_TILE_ARG);
         // Unchanged tiles (any byte, state bits included) need no store.
         if (tileToBits(next_tile) != tileToBits(tile))
             buffers.writeTile(origin, next_tile);
