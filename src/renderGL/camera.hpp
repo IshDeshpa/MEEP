@@ -9,7 +9,8 @@
 
 #include "config.hpp"
 
-static constexpr glm::dmat4x4 makeCameraGLProjection(float a, float b, float s, float aspect){
+static constexpr glm::dmat4x4 makeCameraGLProjection(
+    float a, float b, float s, float aspect) {
   return {
     s / aspect, 0, 0, 0,
     0, s, 0, 0,
@@ -20,7 +21,7 @@ static constexpr glm::dmat4x4 makeCameraGLProjection(float a, float b, float s, 
 
 class CameraGL {
 public:
-  // Global singleton, built on first use
+  // Global singleton, built on first use.
   static CameraGL &instance();
 
   CameraGL(const CameraGL &) = delete;
@@ -28,7 +29,9 @@ public:
 
   static const glm::dvec3 UP;
 
-  void setPose(const glm::dvec3& new_pos, const glm::dvec3& new_look_dir) {
+  void setPose(
+      const glm::dvec3 &new_pos,
+      const glm::dvec3 &new_look_dir) {
     std::lock_guard lock(pose_mutex);
     pos = new_pos;
     look_dir = new_look_dir;
@@ -38,58 +41,89 @@ public:
     std::lock_guard lock(pose_mutex);
     const glm::dvec3 horizontal(look_dir.x, 0.0, look_dir.z);
     const double length = glm::length(horizontal);
-    if (length > 1e-12) pos += horizontal * (distance / length);
+
+    if (length > 1e-12)
+      pos += horizontal * (distance / length);
   }
 
   void moveRight(double distance) {
     std::lock_guard lock(pose_mutex);
     const glm::dvec3 horizontal(look_dir.x, 0.0, look_dir.z);
     const double length = glm::length(horizontal);
-    if (length > 1e-12) pos += -glm::cross(horizontal / length, UP) * distance;
+
+    if (length > 1e-12)
+      pos += -glm::cross(horizontal / length, UP) * distance;
   }
 
-  void moveUp(double distance){
+  void moveUp(double distance) {
     std::lock_guard lock(pose_mutex);
     const double length = glm::length(UP);
-    if (length > 1e-12) pos += UP * distance;
+
+    if (length > 1e-12)
+      pos += UP * distance;
   }
 
-  void rotateLookDir(double dx, double dy, double mouse_sensitivity) {
+  void rotateLookDir(
+      double dx,
+      double dy,
+      double mouse_sensitivity) {
     std::lock_guard lock(pose_mutex);
+
     glm::dvec3 forward = glm::normalize(look_dir);
-    forward = glm::rotate(forward, -dx * mouse_sensitivity, UP);
-    const glm::dvec3 right = glm::normalize(glm::cross(forward, UP));
-    const double pitch = std::asin(std::clamp(glm::dot(forward, UP), -1.0, 1.0));
+    forward = glm::rotate(
+        forward, -dx * mouse_sensitivity, UP);
+
+    const glm::dvec3 right =
+        glm::normalize(glm::cross(forward, UP));
+
+    const double pitch =
+        std::asin(std::clamp(
+            glm::dot(forward, UP), -1.0, 1.0));
+
     const double pitch_limit = std::asin(0.99);
-    const double next_pitch =
-        std::clamp(pitch - dy * mouse_sensitivity, -pitch_limit, pitch_limit);
-    forward = glm::normalize(glm::rotate(forward, next_pitch - pitch, right));
+
+    const double next_pitch = std::clamp(
+        pitch - dy * mouse_sensitivity,
+        -pitch_limit,
+        pitch_limit);
+
+    forward = glm::normalize(
+        glm::rotate(forward, next_pitch - pitch, right));
+
     look_dir = forward;
   }
 
   glm::dvec3 getPos() const {
     std::lock_guard lock(pose_mutex);
-    return this->pos;
+    return pos;
   }
 
-  // Fixed at construction (think like camera's inherent parameters)
+  // Fixed at construction.
   const float Z_NEAR = CAMERA_Z_NEAR;
   const float Z_FAR = CAMERA_Z_FAR;
   const float FOV_DEG = CAMERA_FOV_DEG;
 
-  // For projection (declaration order matters: P is built from A, B, S). Projection matrix is always
-  // constant, these params shouldn't change over runtime.
-  const float A = (-(Z_FAR + Z_NEAR) / (Z_FAR - Z_NEAR));
-  const float B = (-(2 * Z_FAR * Z_NEAR) / (Z_FAR - Z_NEAR));
-  const float S = (1.0 / std::tan(glm::radians(FOV_DEG) / 2.0));
+  // Declaration order matters: P is built from A, B, S.
+  const float A =
+      -(Z_FAR + Z_NEAR) / (Z_FAR - Z_NEAR);
 
-  const float ASPECT = float(SCREEN_WIDTH) / SCREEN_HEIGHT;
+  const float B =
+      -(2.0F * Z_FAR * Z_NEAR) / (Z_FAR - Z_NEAR);
 
-  const glm::dmat4x4 P = makeCameraGLProjection(A, B, S, ASPECT);
+  const float S =
+      1.0F / std::tan(glm::radians(FOV_DEG) / 2.0F);
+
+  const float ASPECT =
+      static_cast<float>(SCREEN_WIDTH) /
+      static_cast<float>(SCREEN_HEIGHT);
+
+  const glm::dmat4x4 P =
+      makeCameraGLProjection(A, B, S, ASPECT);
 
   const glm::dmat4x4 getV() const {
 #ifdef __CUDA_ARCH__
-    return glm::lookAt(pos, pos + look_dir, glm::dvec3(0.0, 1.0, 0.0));
+    return glm::lookAt(
+        pos, pos + look_dir, glm::dvec3(0.0, 1.0, 0.0));
 #else
     std::lock_guard lock(pose_mutex);
     return glm::lookAt(pos, pos + look_dir, UP);
@@ -100,14 +134,14 @@ public:
     return P;
   }
 
-  const glm::dmat4x4 getVP() const{
+  const glm::dmat4x4 getVP() const {
     return getP() * getV();
   }
 
 private:
   CameraGL() = default;
 
-  // Position and look direction must only be accessed while pose_mutex is held.
+  // Position and direction are protected by pose_mutex.
   mutable std::mutex pose_mutex;
   glm::dvec3 pos{0.0, 0.0, 0.0};
   glm::dvec3 look_dir{0.0, 0.0, 1.0};

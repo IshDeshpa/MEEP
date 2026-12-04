@@ -1,4 +1,6 @@
 #pragma once
+
+#include <atomic>
 #include <glm/ext/vector_float3.hpp>
 #include <glm/ext/vector_double3.hpp>
 
@@ -25,10 +27,11 @@ static_assert(AGE_TICK_PERIOD > 0);
 #endif
 
 constexpr float LIGHT_SOURCE_AMBIENT = 0.3F;
-constexpr float LIGHT_SOURCE_INTENSITY = 0.7F;
-constexpr glm::vec3 LIGHT_SOURCE_POS = glm::vec3(-4.0f, 10.0f, 4.0f);
+constexpr float LIGHT_SOURCE_INTENSITY = 0.65F;
+constexpr glm::vec3 LIGHT_SOURCE_POS = glm::vec3(-4.0f, 25.0f, 4.0f);
 
-constexpr unsigned RENDER_DISTANCE = 100;
+// Read once per frame on the CPU, then pass to the renderer.
+inline std::atomic<unsigned> RENDER_DISTANCE{500u};
 
 // Radians per GLFW cursor movement unit.
-constexpr double MOUSE_SENSITIVITY = 0.0005;
+constexpr double MOUSE_SENSITIVITY = 0.005;

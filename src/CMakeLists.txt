@@ -87,9 +87,9 @@ add_library(meep_core STATIC
   ${IMGUI_CPP}
   "${SRC_ROOT}/imgui/backends/imgui_impl_opengl3.cpp"
 )
-
 set_target_properties(meep_core PROPERTIES
   CUDA_SEPARABLE_COMPILATION ON
+  CUDA_RESOLVE_DEVICE_SYMBOLS ON
   VS_DEBUGGER_WORKING_DIRECTORY "${SRC_ROOT}"
 )
 

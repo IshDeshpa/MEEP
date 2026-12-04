@@ -65,9 +65,12 @@ void inputUpdate(GameWindow& window, Camera& camera, double mouse_sensitivity){
     camera.moveRight(-PLAYER_SPEED);
   }
 
-  if(window.isPressed(' ', keys, true)){ // shift-space will go down
+  const bool ctrl_down = keys.test(18) || keys.test(19);
+
+  if (ctrl_down || window.isPressed(' ', keys, true)) {
+    // Ctrl or Shift+Space goes down.
     camera.moveUp(-PLAYER_SPEED);
-  } else if(window.isPressed(' ', keys)){
+  } else if (window.isPressed(' ', keys)) {
     camera.moveUp(PLAYER_SPEED);
   }
 }
@@ -230,6 +233,7 @@ int main(int argc, char* argv[]){
 #endif
 #ifdef MEEP_ENABLE_GL_INTEROP
     window.initSlider(world_tick_speed, 0, 100, "Ticks per second");
+    window.initSlider(RENDER_DISTANCE, 1u, 500u, "Render distance");
 #endif
 #ifndef MEEP_ENABLE_GL_INTEROP
     Renderer& renderer = Renderer::instance();

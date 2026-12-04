@@ -57,7 +57,7 @@ properties = {
     Elem.WATER:   {"density": 2, "movable": True},
     Elem.LAVA:    {"density": 5, "movable": True},
     Elem.EARTH:   {"density": 6, "movable": True},
-    Elem.NATURE:  {"density": 4, "movable": True},
+    Elem.NATURE:  {"density": 6, "movable": True},
     Elem.STEAM:   {"density": 0, "movable": True},
     Elem.FIRE:    {"density": 0, "movable": True},
     Elem.ACID:    {"density": 2, "movable": True},
@@ -86,7 +86,7 @@ rules = {
         Elem.FIRE: Elem.HOTAIR, Elem.LAVA: Elem.HOTAIR
     },
     Elem.WATER: {
-        Elem.EARTH: Elem.AIR,
+        Elem.EARTH: Elem.AIR, Elem.SAND: Elem.AIR, Elem.ACID: Elem.AIR,
         Elem.LAVA: Elem.STEAM, Elem.FIRE: Elem.STEAM,
         Elem.HOTAIR: Elem.STEAM
     },
@@ -109,7 +109,6 @@ rules = {
     },
     Elem.ACID: {
         Elem.EXPLOSION: Elem.AIR, Elem.BOMB: Elem.AIR,
-        Elem.WATER: Elem.WATER, 
         Elem.FIRE: Elem.STEAM, Elem.LAVA: Elem.STEAM
     },
     Elem.ICE: {
@@ -215,6 +214,18 @@ def applyGravity(elems, origins=None, moved=None):
         if moved[top] or moved[bottom]:
             continue
 
+        # Explosion movement is handled by explosionScatter().
+        if Elem.EXPLOSION in (outputs[top], outputs[bottom]):
+            continue
+
+        # Keep the existing FIRE/AIR restriction.
+        if (
+            (outputs[top] == Elem.AIR and outputs[bottom] == Elem.FIRE)
+            or
+            (outputs[top] == Elem.FIRE and outputs[bottom] == Elem.AIR)
+        ):
+            continue
+
         top_p = properties.get(outputs[top], reserved_properties)
         bot_p = properties.get(outputs[bottom], reserved_properties)
 
@@ -227,7 +238,6 @@ def applyGravity(elems, origins=None, moved=None):
                 outputs[bottom], outputs[top]
             )
 
-            # Age follows the swapped cells.
             if origins is not None:
                 origins[top], origins[bottom] = (
                     origins[bottom], origins[top]
@@ -319,6 +329,150 @@ def horizontalFlow(elems, origins=None):
 
     return outputs, moved
 
+def liquidSpread(elems, moved, origins=None):
+    outputs = elems.copy()
+    has_moved = moved.copy()
+    water = properties[Elem.WATER]
+
+    for left, right in ((0, 1), (2, 3)):
+        if has_moved[left] or has_moved[right]:
+            continue
+
+        if (
+            outputs[left] == Elem.WATER
+            and outputs[right] == Elem.AIR
+        ):
+            source, destination = left, right
+        elif (
+            outputs[right] == Elem.WATER
+            and outputs[left] == Elem.AIR
+        ):
+            source, destination = right, left
+        else:
+            continue
+
+        # If the cell below is visible, prioritize falling.
+        if source < 2:
+            support = properties.get(
+                outputs[source + 2], reserved_properties
+            )
+
+            if (
+                support["movable"]
+                and water["density"] > support["density"]
+            ):
+                continue
+
+        outputs[source], outputs[destination] = (
+            outputs[destination], outputs[source]
+        )
+
+        if origins is not None:
+            origins[source], origins[destination] = (
+                origins[destination], origins[source]
+            )
+
+        has_moved[source] = True
+        has_moved[destination] = True
+
+    return outputs, has_moved
+
+def fireRise(elems, moved, origins=None):
+    outputs = elems.copy()
+    has_moved = moved.copy()
+
+        # Try diagonally upward, then straight upward.
+    for top, bottom in ((1, 2), (0, 3), (0, 2), (1, 3),):
+        if has_moved[top] or has_moved[bottom]:
+            continue
+
+        if outputs[bottom] != Elem.FIRE:
+            continue
+
+        if outputs[top] not in (Elem.AIR, Elem.HOTAIR):
+            continue
+
+                # Prevent diagonal movement across two blocked corners.
+        if (top ^ bottom) == 3:
+            passable = (Elem.AIR, Elem.HOTAIR, Elem.FIRE)
+            if (outputs[bottom ^ 1] not in passable
+                and outputs[bottom ^ 2] not in passable):
+                continue
+
+        outputs[top], outputs[bottom] = (
+            outputs[bottom], outputs[top]
+        )
+
+        # Preserve the age of both swapped cells.
+        if origins is not None:
+            origins[top], origins[bottom] = (
+                origins[bottom], origins[top]
+            )
+
+        has_moved[top] = True
+        has_moved[bottom] = True
+
+    return outputs, has_moved
+
+def explosionScatter(elems, moved, origins=None):
+    outputs = elems.copy()
+    has_moved = moved.copy()
+
+    passable = (
+        Elem.AIR,
+        Elem.HOTAIR,
+        Elem.STEAM,
+        Elem.FIRE,
+    )
+
+    # Diagonal first, horizontal next, vertical fallback.
+    pairs = (
+        (0, 3), (1, 2),
+        (0, 1), (2, 3),
+        (0, 2), (1, 3),
+    )
+
+    for a, b in pairs:
+        if has_moved[a] or has_moved[b]:
+            continue
+
+        if (
+            outputs[a] == Elem.EXPLOSION
+            and outputs[b] in passable
+        ):
+            source, destination = a, b
+
+        elif (
+            outputs[b] == Elem.EXPLOSION
+            and outputs[a] in passable
+        ):
+            source, destination = b, a
+
+        else:
+            continue
+
+        # Avoid moving diagonally across two blocked side cells.
+        if (source ^ destination) == 3:
+            if (
+                outputs[source ^ 1] not in passable
+                and outputs[source ^ 2] not in passable
+            ):
+                continue
+
+        outputs[source], outputs[destination] = (
+            outputs[destination], outputs[source]
+        )
+
+        if origins is not None:
+            origins[source], origins[destination] = (
+                origins[destination], origins[source]
+            )
+
+        has_moved[source] = True
+        has_moved[destination] = True
+
+    return outputs, has_moved
+
 
 # adjacency defintion
 # 0 1
@@ -336,23 +490,38 @@ neighbours = (
     (1,2)
 )
 
-def evalTile(tile, with_age=False, drift=False):
+
+
+
+def evalTile(tile, with_age=False, drift=False, movement=True, nature_growth=True, flame_tips=False, flame_rise=False, explosion_scatter=False):
     original = decodeTile(tile)
 
-    # track original pos of the original input
     origins = list(range(len(original)))
-
     current = original.copy()
     moved = [False] * len(original)
 
-    if drift:
-        current, moved = horizontalFlow(current, origins)
+    if movement:
+        if drift:
+            current, moved = horizontalFlow(current, origins)
 
-    g_original, moved = applyGravity(current, origins, moved)
-    g_original, moved = diagonalFlow(g_original, moved, origins)
+        current, moved = applyGravity(current, origins, moved)
+        current, moved = diagonalFlow(current, moved, origins)
+        current, moved = liquidSpread(current, moved, origins)
+
+    if explosion_scatter:
+        current, moved = explosionScatter(
+            current, moved, origins
+        )
+
+    if flame_rise:
+        current, moved = fireRise(current, moved, origins)
+
+    g_original = current
 
     output = g_original.copy()
     used = moved.copy()
+
+    fuel_present = Elem.NATURE in g_original
 
     # Reactions: moved cells cannot participate.
     for i in range(len(output)):
@@ -363,8 +532,28 @@ def evalTile(tile, with_age=False, drift=False):
             if used[j]:
                 continue
 
+            # Skip the entire reaction, preserving both cells and ages.
+            if not nature_growth and ((g_original[i] == Elem.WATER and g_original[j] == Elem.EARTH) or (g_original[i] == Elem.EARTH and g_original[j] == Elem.WATER)):
+                continue
+            
             result_i = react(g_original[i], g_original[j])
             result_j = react(g_original[j], g_original[i])
+
+            if flame_tips and fuel_present:
+            # Only create a tip directly ABOVE an existing flame.
+                if i < 2 and j == i + 2:
+                    if (
+                        g_original[i] in (Elem.AIR, Elem.HOTAIR)
+                        and g_original[j] == Elem.FIRE
+                    ):
+                        result_i = Elem.FIRE
+
+                elif j < 2 and i == j + 2:
+                    if (
+                        g_original[j] in (Elem.AIR, Elem.HOTAIR)
+                        and g_original[i] == Elem.FIRE
+                    ):
+                        result_j = Elem.FIRE
 
             changed_i = result_i != g_original[i]
             changed_j = result_j != g_original[j]
@@ -620,22 +809,46 @@ def generateProbabilityLUT(with_age=False):
     entries = []
 
     for tile in range(0x10000):
+        normal = evalTile(
+            tile,
+            with_age=with_age,
+            movement=True,
+            nature_growth=False,
+            flame_tips=False,
+            flame_rise=False,
+            explosion_scatter=False,
+        )
+
+        alternative = evalTile(
+            tile,
+            with_age=with_age,
+            movement=False,
+            nature_growth=True,
+            flame_tips=True,
+            flame_rise=True,
+            explosion_scatter=True,
+        )
+
         if with_age:
-            normal, normal_origins = evalTile(
-                tile, with_age=True, drift=False
-            )
-            drifted, drift_origins = evalTile(
-                tile, with_age=True, drift=True
-            )
+            normal = packAgeEntry(*normal)
+            alternative = packAgeEntry(*alternative)
 
-            normal = packAgeEntry(normal, normal_origins)
-            drifted = packAgeEntry(drifted, drift_origins)
+        elements = decodeTile(tile)
+
+        slow_alternative = (
+            Elem.FIRE in elements
+            or (
+                Elem.WATER in elements
+                and Elem.EARTH in elements
+            )
+        )
+
+        if slow_alternative:
+            # 12.5% alternative, 87.5% normal.
+            entries.append((alternative, normal, 0b00))
         else:
-            normal = evalTile(tile, drift=False)
-            drifted = evalTile(tile, drift=True)
-
-        # Code 11: 75% normal, 25% drift.
-        entries.append((normal, drifted, 0b11))
+            # 25% alternative, 75% normal.
+            entries.append((normal, alternative, 0b11))
 
     return entries
 
@@ -864,5 +1077,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-

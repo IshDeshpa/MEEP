@@ -176,7 +176,8 @@ private:
   bool raw_mouse_motion = true;
   bool center_mouse = false;
   bool recentring_mouse = false;
-  bool captured = false;
+  // Written by the event thread, read by the render thread.
+  std::atomic<bool> captured{false};
   bool have_cursor = false;
 
   double last_x = 0;

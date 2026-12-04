@@ -26,19 +26,19 @@ DEFINE_ENUM_LUT_SIZED(ELEMENT_COLOR_LUT, Element, Color, ELEMENT_COUNT,
     {110,  70,  50, 255}, // EARTH
     {255,  69,   0, 255}, // LAVA
     { 35, 175,  60, 255}, // NATURE
-    {200, 200, 200,  64}, // STEAM
-    {255, 120,   0,  64}, // FIRE
+    {220, 230, 240,  45}, // STEAM
+    {255, 105,  15, 150}, // FIRE
     {175, 255,   0, 230}, // ACID
     {110, 240, 255, 128}, // ICE
-    {255, 165, 165,  76}, // HOTAIR
-    {255, 230, 150, 240}, // EXPLOSION
+    {255, 205, 150,  20}, // HOTAIR
+    {255, 202,  21, 240}, // EXPLOSION
     {220, 200, 150, 255}, // SAND
-    {115, 110, 100, 255}, // BOMB
+    {65, 65, 75, 255}, // BOMB
     {100, 100, 110, 255}, // BLOCK
     {210, 210, 200, 255}, // EMITTER
-    { 35,  10,  60, 255}, // VOID
+    { 110, 25, 160, 255}, // VOID
 );
 
 // Floor drawn one layer below the visible world, out to render distance.
-constexpr Color PADDING_FLOOR_COLOR{255, 255, 255, 255};
+constexpr Color PADDING_FLOOR_COLOR{100, 100, 100, 255};
 
