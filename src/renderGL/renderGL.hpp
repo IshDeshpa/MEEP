@@ -68,7 +68,10 @@ public:
   void render(WorldState &w, std::mutex &world_mutex);
   void packFrame(int width, int height);
   bool isGLContextCurrent() const;
-  DeviceBufferPtr<CellInstance> buildVisibleCells(WorldState &ws);
+  // Cells within render_distance of player_pos (x/z); floor not included.
+  DeviceBufferPtr<CellInstance> buildVisibleCells(WorldState &ws,
+                                                  glm::dvec3 player_pos,
+                                                  unsigned render_distance);
   static RendererGL &instance();
   static void shutdown();
   // Call with a current OpenGL context. The caller owns the returned object.
@@ -88,12 +91,17 @@ private:
   static std::unique_ptr<RendererGL> &threadInstance();
   DeviceBufferPtr<CellInstance> splitTransparentCells(DeviceBufferPtr<CellInstance> visible_instances);
   void sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_instances, glm::mat4 view);
+  // One quad for the floor below the world, covering render_distance.
+  void drawFloor(const glm::mat4 &vp, glm::dvec3 player_pos,
+                 unsigned render_distance);
 
   GLuint main_program = 0;
   GLuint copy_program = 0;
   GLuint copy_framebuffer = 0;
   GLuint copy_texture = 0;
   GLuint copy_vao = 0;
+  GLuint floor_program = 0;
+  GLuint floor_vao = 0;
 
   DeviceVectorPtr<CellInstance> opaque_instances;
   DeviceVectorPtr<CellInstance> transparent_instances_sorted;

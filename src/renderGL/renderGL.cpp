@@ -6,6 +6,7 @@
 #include "tick/tick.hpp"
 
 #include <cuda_gl_interop.h>
+#include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <glm/ext/matrix_float4x4.hpp>
@@ -110,9 +111,16 @@ void RendererGL::render(
     std::mutex &world_mutex) {
   DeviceBufferPtr<CellInstance> visible_instances;
 
+  // Snapshot once so cell visibility and the floor agree.
+  const unsigned render_distance =
+      RENDER_DISTANCE.load(std::memory_order_relaxed);
+
+  const glm::dvec3 player_pos = CameraGL::instance().getPos();
+
   {
     std::lock_guard lock(world_mutex);
-    visible_instances = buildVisibleCells(ws);
+    visible_instances =
+        buildVisibleCells(ws, player_pos, render_distance);
 
     // Finish world reads before allowing updates or buffer swaps.
     CUDA_CHECK(cudaStreamSynchronize(render_stream));
@@ -209,6 +217,12 @@ void RendererGL::render(
       nullptr,
       opaque_count);
 
+  // Opaque, so it goes before the transparent pass.
+  drawFloor(vp, player_pos, render_distance);
+
+  glUseProgram(main_program);
+  glBindVertexArray(cube.vao);
+
   glDisable(GL_CULL_FACE);
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -227,6 +241,77 @@ void RendererGL::render(
   glDisable(GL_BLEND);
   glBindVertexArray(0);
   glUseProgram(0);
+}
+
+void RendererGL::drawFloor(
+    const glm::mat4 &vp,
+    glm::dvec3 player_pos,
+    unsigned render_distance) {
+  // Same extent as the old per-cell floor: cells at y = -1 for every x/z
+  // within render_distance of the player. Their top faces lie at y = -0.5.
+  const double radius = static_cast<double>(render_distance);
+  const double center_x = std::floor(player_pos.x);
+  const double center_z = std::floor(player_pos.z);
+
+  const glm::vec2 floor_min(
+      static_cast<float>(center_x - radius - 0.5),
+      static_cast<float>(center_z - radius - 0.5));
+
+  const glm::vec2 floor_max(
+      static_cast<float>(center_x + radius + 0.5),
+      static_cast<float>(center_z + radius + 0.5));
+
+  const glm::vec4 floor_color =
+      glm::vec4(
+          PADDING_FLOOR_COLOR.r,
+          PADDING_FLOOR_COLOR.g,
+          PADDING_FLOOR_COLOR.b,
+          PADDING_FLOOR_COLOR.a) / 255.0F;
+
+  glUseProgram(floor_program);
+
+  glUniformMatrix4fv(
+      glGetUniformLocation(floor_program, "uVP"),
+      1, GL_FALSE, glm::value_ptr(vp));
+
+  glUniform2fv(
+      glGetUniformLocation(floor_program, "uFloorMin"),
+      1, glm::value_ptr(floor_min));
+
+  glUniform2fv(
+      glGetUniformLocation(floor_program, "uFloorMax"),
+      1, glm::value_ptr(floor_max));
+
+  glUniform1f(
+      glGetUniformLocation(floor_program, "uFloorY"), -0.5F);
+
+  glUniform4fv(
+      glGetUniformLocation(floor_program, "uFloorColor"),
+      1, glm::value_ptr(floor_color));
+
+#ifdef MEEP_FEATURE_LIGHTING
+  const glm::vec3 light_loc = ls.loc;
+
+  glUniform3fv(
+      glGetUniformLocation(floor_program, "uLightLoc"),
+      1, glm::value_ptr(light_loc));
+
+  glUniform1f(
+      glGetUniformLocation(floor_program, "uLightAmbient"),
+      ls.ambient);
+
+  glUniform1f(
+      glGetUniformLocation(floor_program, "uLightIntensity"),
+      ls.intensity);
+#endif
+
+  glEnable(GL_DEPTH_TEST);
+  glEnable(GL_CULL_FACE);
+  glDepthMask(GL_TRUE);
+  glDisable(GL_BLEND);
+
+  glBindVertexArray(floor_vao);
+  glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
 void RendererGL::packFrame(int width, int height) {
@@ -444,6 +529,15 @@ RendererGL::RendererGL()
     copy_program =
         createProgram(vertex_source_2, fragment_source_2);
 
+    floor_program = createProgram(
+        loadShaderSource(
+            MEEP_SRC_DIR "/renderGL/shaders/floor_vert.glsl"),
+        loadShaderSource(
+            MEEP_SRC_DIR "/renderGL/shaders/floor_frag.glsl"));
+
+    // The floor quad is generated from gl_VertexID; core GL still needs a VAO.
+    glGenVertexArrays(1, &floor_vao);
+
     glGenVertexArrays(1, &copy_vao);
     glGenFramebuffers(1, &copy_framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, copy_framebuffer);
@@ -477,6 +571,12 @@ RendererGL::RendererGL()
 
     GameWindow::instance().bindFramebuffer();
   } catch (...) {
+    if (floor_vao)
+      glDeleteVertexArrays(1, &floor_vao);
+
+    if (floor_program)
+      glDeleteProgram(floor_program);
+
     if (copy_vao)
       glDeleteVertexArrays(1, &copy_vao);
 
@@ -545,6 +645,12 @@ RendererGL::RendererGL()
 }
 
 RendererGL::~RendererGL() {
+  if (floor_vao)
+    glDeleteVertexArrays(1, &floor_vao);
+
+  if (floor_program)
+    glDeleteProgram(floor_program);
+
   if (copy_vao)
     glDeleteVertexArrays(1, &copy_vao);
 

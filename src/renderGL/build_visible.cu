@@ -31,40 +31,14 @@ __global__ void fillInstances(
     CellInstance *visible_instances,
     unsigned world_sz);
 
-// One top-face cube per (x, z), one layer below the visible world.
-__global__ void fillFloorInstances(
-    CellInstance *floor_instances,
-    unsigned floor_ct,
-    int x0,
-    int z0,
-    unsigned floor_side) {
-
-  const unsigned ind =
-      blockIdx.x * blockDim.x + threadIdx.x;
-
-  if (ind >= floor_ct)
-    return;
-
-  const Coord c(
-      x0 + static_cast<int>(ind / floor_side),
-      -1,
-      z0 + static_cast<int>(ind % floor_side));
-
-  const uint8_t top_face = static_cast<uint8_t>(
-      1u << static_cast<unsigned>(Direction::Y_PLUS));
-
-  floor_instances[ind] = {
-      c,
-      PADDING_FLOOR_COLOR,
-      top_face
-  };
-}
-
 DeviceBufferPtr<CellInstance>
-RendererGL::buildVisibleCells(WorldState &ws) {
+RendererGL::buildVisibleCells(
+    WorldState &ws,
+    glm::dvec3 player_pos,
+    unsigned render_distance) {
   // 1. Generate face masks and visibility flags.
   // 2. Prefix sum to determine instance offsets.
-  // 3. Build visible instances and the floor.
+  // 3. Build visible instances. The floor is drawn separately (drawFloor).
 
   DeviceWorldView snapshot = ws.device_view;
   const std::size_t world_size = snapshot.size();
@@ -85,32 +59,9 @@ RendererGL::buildVisibleCells(WorldState &ws) {
       (world_size + threads_per_block - 1u) /
       threads_per_block);
 
-  // Snapshot the setting once so visibility and floor agree.
-  const unsigned render_distance =
-      RENDER_DISTANCE.load(std::memory_order_relaxed);
-
-  const glm::dvec3 player_pos =
-      CameraGL::instance().getPos();
-
   // GPU visibility calculations use floats.
   const float player_x = static_cast<float>(player_pos.x);
   const float player_z = static_cast<float>(player_pos.z);
-
-  // Validate floor dimensions before narrowing or allocating.
-  const std::uint64_t floor_side_wide =
-      std::uint64_t{2} * render_distance + 1u;
-
-  if (floor_side_wide >
-      std::numeric_limits<unsigned>::max() / floor_side_wide) {
-    throw std::length_error(
-        "renderGL floor exceeds unsigned kernel indexing capacity");
-  }
-
-  const unsigned floor_side =
-      static_cast<unsigned>(floor_side_wide);
-
-  const unsigned floor_ct = static_cast<unsigned>(
-      floor_side_wide * floor_side_wide);
 
   // (1) Face masks and visibility flags.
   DeviceBuffer<uint8_t> face_masks(world_size);
@@ -138,14 +89,14 @@ RendererGL::buildVisibleCells(WorldState &ws) {
 
   KERNEL_CHECK_STREAM(render_stream);
 
-  // (3) Visible cells followed by floor instances.
-  const std::size_t total_instances =
-      static_cast<std::size_t>(visible_ct) +
-      static_cast<std::size_t>(floor_ct);
+  // (3) Visible cells.
+  // Nothing visible: the caller draws only the floor.
+  if (visible_ct == 0)
+    return nullptr;
 
   auto visible_instances =
       std::make_unique<DeviceBuffer<CellInstance>>(
-          total_instances);
+          visible_ct);
 
   fillInstances<<<
       blocks, threads_per_block, 0, render_stream>>>(
@@ -154,27 +105,6 @@ RendererGL::buildVisibleCells(WorldState &ws) {
           offsets.data(),
           visible_instances->data(),
           static_cast<unsigned>(world_size));
-
-  KERNEL_CHECK_STREAM(render_stream);
-
-  const unsigned floor_blocks =
-      1u + (floor_ct - 1u) / threads_per_block;
-
-  const int floor_x0 =
-      static_cast<int>(std::floor(player_pos.x)) -
-      static_cast<int>(render_distance);
-
-  const int floor_z0 =
-      static_cast<int>(std::floor(player_pos.z)) -
-      static_cast<int>(render_distance);
-
-  fillFloorInstances<<<
-      floor_blocks, threads_per_block, 0, render_stream>>>(
-          visible_instances->data() + visible_ct,
-          floor_ct,
-          floor_x0,
-          floor_z0,
-          floor_side);
 
   KERNEL_CHECK_STREAM(render_stream);
 
