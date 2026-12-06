@@ -59,6 +59,10 @@ Background, measurements and lessons: `TILEMAJOR_PLAN.md`. Design summary: `docs
 6. **Problems inherited from the age branch's Makefile:**
    - there's no rule that builds `$(LUT)`, so `make run` on a clean tree needs `make lut` first;
    - `lut-bench` points at a missing `tests/lut_bench.cu`.
+7. **DIRTY + PROBABILITY (2026-12-05): an `#error` for now, but they can work together.**
+   - **History:** `810d682` supported the pair by bypassing the bitmap (`active = in_range && (PROBABILITY || checkTileDirty)`) and, in row-major only, forcing `dirty = in_range;`. The latter wasn't gated by PROBABILITY, so it silently turned off sleeping in every row-major DIRTY build (`last_active_fraction` 1.0, slower than no DIRTY). Both were removed, and `state.hpp` now refuses DIRTY+PROBABILITY.
+   - **Why it's not fundamental:** in `lut_gen.py` the randomness belongs to individual LUT entries (a chance of A vs B). Faces whose outcomes are identical, such as all-air faces and static solids, are deterministic, so those tiles can still sleep.
+   - **Design if needed:** one "random" bit per LUT entry (A != B). `updateTile` ORs it into `dirty` for both faces, the same way `tileSettled` keeps aging tiles awake. `active` uses the bitmap as usual. The `world_dirty` CPU reference needs the same rule.
 8. **Smaller items:**
    - `world_blank`/`world_dirty` only SKIP in AGE builds; they could get AGE-aware fixtures.
    - The visual check of TILEMAJOR in the GUI app was never done.

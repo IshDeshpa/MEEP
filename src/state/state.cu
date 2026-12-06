@@ -920,7 +920,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     const bool in_range = tile_id < tile_count;
 #ifdef MEEP_FEATURE_DIRTY
     // Inactive tiles are already current in tiles[tile_phase]: skip them.
-    const bool active = in_range && (MEEP_FEATURE_PROBABILITY || buffers.checkTileDirty(tile_id));
+    const bool active = in_range && buffers.checkTileDirty(tile_id);
     bool dirty = false;
 #else
     const bool active = in_range;
@@ -979,7 +979,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     const bool in_range = tile_id < tile_count;
 #ifdef MEEP_FEATURE_DIRTY
     // Inactive tiles are already current in place: skip reads and writes.
-    const bool active = in_range && (MEEP_FEATURE_PROBABILITY || buffers.checkTileDirty(tile_id));
+    const bool active = in_range && buffers.checkTileDirty(tile_id);
     bool dirty = false;
 #else
     const bool active = in_range;
@@ -1007,7 +1007,6 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
     }
 
 #ifdef MEEP_FEATURE_DIRTY
-    dirty = in_range;
     uint32_t* dirty_next = tile_phase == 0 ? buffers.phase0_dirty_next : buffers.phase1_dirty_next;
     const unsigned ballot = __ballot_sync(0xffffffffu, dirty);
     // Lane 0 is in range whenever any lane of its warp is.

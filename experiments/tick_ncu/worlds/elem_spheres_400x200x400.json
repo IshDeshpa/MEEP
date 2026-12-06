@@ -1,0 +1,153 @@
+{
+  "dimensions": [
+    400,
+    200,
+    400
+  ],
+  "spheres": [
+    {
+      "center": [
+        51.352,
+        99.5,
+        51.352
+      ],
+      "element": "air",
+      "radius": 1.0
+    },
+    {
+      "center": [
+        150.117,
+        99.5,
+        51.352
+      ],
+      "element": "water",
+      "radius": 1.5
+    },
+    {
+      "center": [
+        248.883,
+        99.5,
+        51.352
+      ],
+      "element": "earth",
+      "radius": 2.0
+    },
+    {
+      "center": [
+        347.648,
+        99.5,
+        51.352
+      ],
+      "element": "lava",
+      "radius": 2.5
+    },
+    {
+      "center": [
+        51.352,
+        99.5,
+        150.117
+      ],
+      "element": "nature",
+      "radius": 3.0
+    },
+    {
+      "center": [
+        150.117,
+        99.5,
+        150.117
+      ],
+      "element": "steam",
+      "radius": 3.5
+    },
+    {
+      "center": [
+        248.883,
+        99.5,
+        150.117
+      ],
+      "element": "fire",
+      "radius": 4.0
+    },
+    {
+      "center": [
+        347.648,
+        99.5,
+        150.117
+      ],
+      "element": "acid",
+      "radius": 4.5
+    },
+    {
+      "center": [
+        51.352,
+        99.5,
+        248.883
+      ],
+      "element": "ice",
+      "radius": 5.0
+    },
+    {
+      "center": [
+        150.117,
+        99.5,
+        248.883
+      ],
+      "element": "hotair",
+      "radius": 5.5
+    },
+    {
+      "center": [
+        248.883,
+        99.5,
+        248.883
+      ],
+      "element": "explosion",
+      "radius": 6.0
+    },
+    {
+      "center": [
+        347.648,
+        99.5,
+        248.883
+      ],
+      "element": "sand",
+      "radius": 6.5
+    },
+    {
+      "center": [
+        51.352,
+        99.5,
+        347.648
+      ],
+      "element": "bomb",
+      "radius": 7.0
+    },
+    {
+      "center": [
+        150.117,
+        99.5,
+        347.648
+      ],
+      "element": "block",
+      "radius": 7.5
+    },
+    {
+      "center": [
+        248.883,
+        99.5,
+        347.648
+      ],
+      "element": "emitter",
+      "radius": 8.0
+    },
+    {
+      "center": [
+        347.648,
+        99.5,
+        347.648
+      ],
+      "element": "void",
+      "radius": 8.5
+    }
+  ]
+}

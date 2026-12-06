@@ -17,6 +17,14 @@
 #error "1WORLDBUF is now the default row-major model; drop it from FEATURES"
 #endif
 
+// DIRTY sleeps tiles that did not change; a random transition can change an
+// unchanged tile. Supporting both needs a per-LUT-entry "random" bit that keeps
+// such tiles awake (see experiments/tick_ncu/HANDOFF.md); until then DIRTY
+// would have to wake every tile, which is pure overhead.
+#if defined(MEEP_FEATURE_DIRTY) && MEEP_FEATURE_PROBABILITY
+#error "DIRTY with PROBABILITY is not supported yet; drop one from FEATURES"
+#endif
+
 using dim = std::size_t;
 using Coord = glm::ivec3;
 
