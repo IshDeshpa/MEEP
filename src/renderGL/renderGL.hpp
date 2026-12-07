@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 #include "extra/device_resources.hpp"
+#include "renderGL/render_surface.hpp"
 #include "state/state.hpp"
 #include "state/visual.hpp"
 #include <glm/ext/matrix_float4x4.hpp>
@@ -74,6 +75,10 @@ public:
                                                   unsigned render_distance);
   static RendererGL &instance();
   static void shutdown();
+  // Surface used by this thread's renderer. Defaults to GameWindow; call
+  // setSurface before the first instance() to render somewhere else.
+  static void setSurface(RenderSurface &surface);
+  static RenderSurface &surface();
   // Call with a current OpenGL context. The caller owns the returned object.
   static GLuint compileShader(GLenum type, const std::string &source);
   static GLuint createProgram(const std::string &vertex_source,

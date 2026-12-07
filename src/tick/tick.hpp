@@ -50,8 +50,8 @@ public:
       if(now < start + period) std::this_thread::sleep_until(start + period);
 #ifdef MEEP_DEBUG
       else {
-        printf("%s tick overrun: %0.2f\n", this->name.c_str(),
-                  std::chrono::duration<double>(now - (start + period)).count());
+        // printf("%s tick overrun: %0.2f\n", this->name.c_str(),
+        //           std::chrono::duration<double>(now - (start + period)).count());
       }
 #endif
     }

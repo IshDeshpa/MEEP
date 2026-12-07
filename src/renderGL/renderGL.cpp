@@ -103,7 +103,7 @@ void renderTick(
 }
 
 bool RendererGL::isGLContextCurrent() const {
-  return GameWindow::instance().isGLContextCurrent();
+  return RendererGL::surface().isGLContextCurrent();
 }
 
 void RendererGL::render(
@@ -150,7 +150,7 @@ void RendererGL::render(
   glUseProgram(main_program);
 
   const auto [width, height] =
-      GameWindow::instance().frameSize();
+      RendererGL::surface().frameSize();
 
   const auto &camera = CameraGL::instance();
 
@@ -343,7 +343,7 @@ void RendererGL::packFrame(int width, int height) {
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(
       GL_TEXTURE_2D,
-      GameWindow::instance().sceneColorTexture());
+      RendererGL::surface().sceneColorTexture());
 
   glUniform1i(
       glGetUniformLocation(copy_program, "uScene"), 0);
@@ -377,6 +377,18 @@ void RendererGL::shutdown() {
   threadInstance().reset();
 }
 
+namespace {
+thread_local RenderSurface *surface_override = nullptr;
+}
+
+void RendererGL::setSurface(RenderSurface &surface) {
+  surface_override = &surface;
+}
+
+RenderSurface &RendererGL::surface() {
+  return surface_override ? *surface_override : GameWindow::instance();
+}
+
 GLuint RendererGL::compileShader(
     GLenum type,
     const std::string &source) {
@@ -389,8 +401,8 @@ GLuint RendererGL::compileShader(
   std::string constants;
 
   if (type == GL_FRAGMENT_SHADER) {
-    const auto bits = GameWindow::instance().colorBits();
-    const auto shifts = GameWindow::instance().colorShifts();
+    const auto bits = RendererGL::surface().colorBits();
+    const auto shifts = RendererGL::surface().colorShifts();
 
     auto declaration = [](
         const char *name,
@@ -503,13 +515,13 @@ RendererGL::RendererGL()
         std::make_unique<DeviceVector<CellInstance>>(
             64,
             render_stream,
-            GameWindow::instance().usesCudaGLInterop());
+            RendererGL::surface().usesCudaGLInterop());
 
     transparent_instances_sorted =
         std::make_unique<DeviceVector<CellInstance>>(
             64,
             render_stream,
-            GameWindow::instance().usesCudaGLInterop());
+            RendererGL::surface().usesCudaGLInterop());
 
     const auto vertex_source = loadShaderSource(
         MEEP_SRC_DIR "/renderGL/shaders/vert.glsl");
@@ -569,7 +581,7 @@ RendererGL::RendererGL()
           "Copy framebuffer is incomplete");
     }
 
-    GameWindow::instance().bindFramebuffer();
+    RendererGL::surface().bindFramebuffer();
   } catch (...) {
     if (floor_vao)
       glDeleteVertexArrays(1, &floor_vao);
@@ -687,7 +699,7 @@ RenderMeshGL::~RenderMeshGL() {
 RenderMeshGL::RenderMeshGL(
     std::vector<float> verts,
     std::vector<unsigned> indices) {
-  if (!GameWindow::instance().isGLContextCurrent()) {
+  if (!RendererGL::surface().isGLContextCurrent()) {
     throw std::runtime_error(
         "Trying to construct a RenderEntityGL "
         "while not on the render thread!");

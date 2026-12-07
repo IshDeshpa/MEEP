@@ -8,6 +8,7 @@
 #include <GLFW/glfw3.h>
 
 #include "imgui.h"
+#include "renderGL/render_surface.hpp"
 
 #include <array>
 #include <atomic>
@@ -24,7 +25,7 @@
 
 class RendererGL;
 
-class GameWindow {
+class GameWindow : public RenderSurface {
 public:
   static GameWindow &instance();
 
