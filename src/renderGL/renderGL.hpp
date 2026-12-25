@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "extra/device_resources.hpp"
 #include "renderGL/render_surface.hpp"
+#include "renderGL/sort.hpp"
 #include "state/state.hpp"
 #include "state/visual.hpp"
 #include <glm/ext/matrix_float4x4.hpp>
@@ -110,6 +111,7 @@ private:
 
   DeviceVectorPtr<CellInstance> opaque_instances;
   DeviceVectorPtr<CellInstance> transparent_instances_sorted;
+  meep::sort::Scratch sort_scratch;
 
   LightSource ls{
     LIGHT_SOURCE_AMBIENT,
