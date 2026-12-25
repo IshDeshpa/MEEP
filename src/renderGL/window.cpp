@@ -7,6 +7,7 @@
 #include "imgui_impl_opengl3.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 
@@ -61,6 +62,7 @@ GameWindow::GameWindow() {
   glfwSetKeyCallback(window, keyCallback);
   glfwSetCursorPosCallback(window, cursorCallback);
   glfwSetMouseButtonCallback(window, buttonCallback);
+  glfwSetScrollCallback(window, scrollCallback);
   glfwSetWindowFocusCallback(window, focusCallback);
   glfwSetFramebufferSizeCallback(window, framebufferCallback);
 
@@ -215,6 +217,22 @@ void GameWindow::buttonCallback(
   }
 }
 
+void GameWindow::scrollCallback(GLFWwindow *w, double, double y) {
+  auto &self = from(w);
+
+  if (!self.captured || !std::isfinite(y)) return;
+
+  std::lock_guard lock(self.input_mutex);
+  self.pending_scroll = std::clamp(self.pending_scroll + y, -1000.0, 1000.0);
+}
+
+int GameWindow::consumeScroll() {
+  std::lock_guard lock(input_mutex);
+  const int steps = static_cast<int>(pending_scroll);
+  pending_scroll -= steps;
+  return steps;
+}
+
 void GameWindow::focusCallback(GLFWwindow *w, int focused) {
   auto &self = from(w);
 
@@ -280,6 +298,7 @@ void GameWindow::releaseInput() {
     held_keys.reset();
     pending_move = {0, 0};
     pending_clicks = {false, false};
+    pending_scroll = 0;
   }
 
   std::lock_guard lock(ui_mutex);
@@ -651,6 +670,23 @@ void GameWindow::drawSliders(double render_tps) {
     draw->AddLine(top, bottom, outline, 3.0F);
     draw->AddLine(left, right, color, 3.0F);
     draw->AddLine(top, bottom, color, 3.0F);
+
+    // Selected material and last placement result, under the crosshair.
+    static constexpr const char *names[] = {
+        "AIR", "WATER", "EARTH", "LAVA", "NATURE", "STEAM", "FIRE", "ACID",
+        "ICE", "HOTAIR", "EXPLOSION", "SAND", "BOMB", "BLOCK", "EMITTER", "VOID"};
+
+    float text_y = center.y + 18.0F;
+    const auto drawCentered = [&](const char *text, ImU32 text_color) {
+      const ImVec2 size = ImGui::CalcTextSize(text);
+      const ImVec2 at(center.x - size.x * 0.5F, text_y);
+      draw->AddText(ImVec2(at.x + 1, at.y + 1), IM_COL32(0, 0, 0, 255), text);
+      draw->AddText(at, text_color, text);
+      text_y += size.y + 5.0F;
+    };
+    drawCentered(names[std::clamp(selected_material.load(), 0, 15)],
+                 IM_COL32(101, 210, 154, 255));
+    drawCentered(placement_status.load(), color);
   }
 
   ImGui::Render();

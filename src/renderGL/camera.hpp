@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <utility>
 
 #include "config.hpp"
 
@@ -91,6 +92,12 @@ public:
         glm::rotate(forward, next_pitch - pitch, right));
 
     look_dir = forward;
+  }
+
+  // Position and look direction from the same instant.
+  std::pair<glm::dvec3, glm::dvec3> getPose() const {
+    std::lock_guard lock(pose_mutex);
+    return {pos, look_dir};
   }
 
   glm::dvec3 getPos() const {

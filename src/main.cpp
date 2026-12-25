@@ -6,6 +6,7 @@
 #include "renderGL/renderGL.hpp"
 #include "renderGL/window.hpp"
 #include "renderGL/camera.hpp"
+#include "state/placement.hpp"
 using Camera = CameraGL;
 #else
 #include "render/render.hpp"
@@ -37,6 +38,32 @@ std::unique_ptr<LUT> lut;
 
 // Protect world buffers and device_view through completion of GPU access.
 std::mutex world_mutex;
+
+#ifdef MEEP_ENABLE_GL_INTEROP
+// Scroll picks a material, left click places it.
+static void placementUpdate(GameWindow& window, Camera& camera, bool place) {
+  static int material = 1; // Input thread only. Elements 1-15; AIR is not placeable.
+
+  if (const int scroll = window.consumeScroll(); scroll != 0) {
+    material = ((material - 1 + scroll) % 15 + 15) % 15 + 1;
+    window.setSelectedMaterial(material);
+    window.setPlacementStatus("Left click: place within 2 blocks");
+  }
+
+  if (!place) return;
+
+  try {
+    const auto [origin, direction] = camera.getPose();
+    std::lock_guard lock(world_mutex);
+    world->waitForTick();
+    window.setPlacementStatus(
+        placeAlongRay(*world, origin, direction, static_cast<Element>(material)));
+  } catch (const std::exception& error) {
+    window.setPlacementStatus("Placement failed: see console");
+    std::cerr << "Placement failed: " << error.what() << '\n';
+  }
+}
+#endif
 
 void inputUpdate(GameWindow& window, Camera& camera, double mouse_sensitivity){
   std::bitset<256> keys = window.pressedKeys();
@@ -73,6 +100,10 @@ void inputUpdate(GameWindow& window, Camera& camera, double mouse_sensitivity){
   } else if (window.isPressed(' ', keys)) {
     camera.moveUp(PLAYER_SPEED);
   }
+
+#ifdef MEEP_ENABLE_GL_INTEROP
+  placementUpdate(window, camera, left);
+#endif
 }
 
 void inputTick(std::stop_token stop_token, GameWindow& window, Camera& camera,
@@ -141,6 +172,7 @@ int main(int argc, char* argv[]){
                 << "Mouse input: GLFW; --no-raw-mouse uses bounded motion, --center-mouse recenters it.\n"
                 << "Mouse sensitivity: radians per input unit (default " << MOUSE_SENSITIVITY
                 << "; --mouse-sensitivity overrides this; 0 disables mouse look).\n"
+                << "Scroll selects a material; left click places it.\n"
                 << "Aliases: -x for -n, -y for -m, -z for -k.\n"
                 << "Storage adds one BLOCK cell on each side (+2 per dimension).\n";
       return 0;
@@ -248,6 +280,12 @@ int main(int argc, char* argv[]){
     const double height = std::max(offset, 0.5 * static_cast<double>(world->m) + 5.0);
     const glm::dvec3 position = center + glm::dvec3(0.0, height, -offset);
     camera.setPose(position, center - position);
+#ifdef MEEP_ENABLE_GL_INTEROP
+    // Start inside the world, within reach of open cells; keep the overhead
+    // view if the middle of the world is solid.
+    if (const auto start = findOpenCell(*world))
+      camera.setPose(glm::dvec3(*start), glm::dvec3(0.0, -0.25, 1.0));
+#endif
 
     // start world running function
     //    needs to take tick rate, which can be changed by user during runtime, into account. 

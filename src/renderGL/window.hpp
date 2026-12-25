@@ -76,6 +76,12 @@ public:
 
   std::pair<double, double> consumeMouseMove();
   std::pair<bool, bool> consumeMouseClicks();
+  // Whole scroll steps since the last call; fractions carry over.
+  int consumeScroll();
+
+  void setSelectedMaterial(int id) { selected_material.store(id); }
+  // Pass string literals: the pointer is shared with the render thread.
+  void setPlacementStatus(const char *message) { placement_status.store(message); }
 
   template<typename T>
     requires (std::integral<T> || std::floating_point<T>) &&
@@ -154,6 +160,7 @@ private:
   static void keyCallback(GLFWwindow *, int, int, int, int);
   static void cursorCallback(GLFWwindow *, double, double);
   static void buttonCallback(GLFWwindow *, int, int, int);
+  static void scrollCallback(GLFWwindow *, double, double);
   static void focusCallback(GLFWwindow *, int);
   static void framebufferCallback(GLFWwindow *, int, int);
 
@@ -189,6 +196,10 @@ private:
 
   std::pair<double, double> pending_move{0, 0};
   std::pair<bool, bool> pending_clicks{false, false};
+  double pending_scroll = 0;
+
+  std::atomic<int> selected_material{1};
+  std::atomic<const char *> placement_status{"Scroll: select | Left click: place"};
 
   enum class UIEventType {
     Motion,
