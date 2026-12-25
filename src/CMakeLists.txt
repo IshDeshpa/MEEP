@@ -2,7 +2,12 @@ cmake_minimum_required(VERSION 3.22)
 
 # Override when configuring for a different GPU.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-  set(CMAKE_CUDA_ARCHITECTURES 89 CACHE STRING "CUDA architecture")
+  if(CMAKE_VERSION VERSION_LESS 3.24)
+    set(CMAKE_CUDA_ARCHITECTURES 89 CACHE STRING "CUDA architecture")
+  else()
+    # Whatever GPU is in this machine.
+    set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architecture")
+  endif()
 endif()
 
 project(MEEP LANGUAGES CXX CUDA)
@@ -327,9 +332,18 @@ if(BUILD_TESTING)
       set(test_source "${SRC_ROOT}/tests/${test}.cpp")
     endif()
     add_executable(${test} EXCLUDE_FROM_ALL "${test_source}")
-    target_link_libraries(${test} PRIVATE meep_core)
-    # render_bench creates its own EGL context; the app itself uses GLFW.
-    if(test STREQUAL "render_bench" OR test STREQUAL "headless")
+    if(MSVC AND (test STREQUAL "world_age" OR test STREQUAL "world_dirty"))
+      # These use device functions from state.cu. Visual Studio device-links meep_core
+      # itself, which hides them (and any second copy of the same sources) from
+      # another device link, so build these tests without the library.
+      target_sources(${test} PRIVATE "${SRC_ROOT}/state/state.cu"
+        "${SRC_ROOT}/state/lut.cu" "${SRC_ROOT}/extra/check.cu")
+      target_link_libraries(${test} PRIVATE $<COMPILE_ONLY:meep_core> CUDA::cudart)
+    else()
+      target_link_libraries(${test} PRIVATE meep_core)
+    endif()
+    # The offscreen benches use EGL on Linux and a hidden GLFW window on Windows.
+    if(NOT WIN32 AND (test STREQUAL "render_bench" OR test STREQUAL "headless"))
       target_link_libraries(${test} PRIVATE OpenGL::EGL)
     endif()
     set_target_properties(${test} PROPERTIES CUDA_SEPARABLE_COMPILATION ON)

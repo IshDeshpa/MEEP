@@ -1,12 +1,16 @@
 #pragma once
 
-// Offscreen OpenGL 3.3 core context on an NVIDIA EGL device, for headless benches.
-// Uses the EGL device platform, so it needs no X server or GLFW.
+// Offscreen OpenGL 3.3 core context for headless benches. Linux uses an NVIDIA
+// EGL device, so it needs no X server or GLFW; Windows uses a hidden GLFW window.
 
 #include "renderGL/render_surface.hpp"
 
+#ifdef _WIN32
+#include <GLFW/glfw3.h>
+#else
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#endif
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -15,9 +19,7 @@
 #include <string>
 #include <vector>
 
-// Offscreen OpenGL 3.3 core context on an NVIDIA EGL device, with a color/depth
-// framebuffer the renderer draws into. Uses the EGL device platform, so it does
-// not need an X server or GLFW.
+// Offscreen context with a color/depth framebuffer the renderer draws into.
 class EglSurface final : public RenderSurface {
 public:
     EglSurface(int width, int height) : width_(width), height_(height) {
@@ -27,17 +29,25 @@ public:
     }
 
     ~EglSurface() override {
-        if (context_ && isGLContextCurrent()) {
+        if (isGLContextCurrent()) {
             if (framebuffer_) glDeleteFramebuffers(1, &framebuffer_);
             if (color_buffer_) glDeleteTextures(1, &color_buffer_);
             if (depth_buffer_) glDeleteRenderbuffers(1, &depth_buffer_);
         }
+#ifdef _WIN32
+        if (window_) {
+            glfwMakeContextCurrent(nullptr);
+            glfwDestroyWindow(window_);
+            glfwTerminate();
+        }
+#else
         if (display_ != EGL_NO_DISPLAY) {
             eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             if (context_) eglDestroyContext(display_, context_);
             if (surface_) eglDestroySurface(display_, surface_);
             eglTerminate(display_);
         }
+#endif
     }
 
     EglSurface(const EglSurface &) = delete;
@@ -50,7 +60,11 @@ public:
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
         glViewport(0, 0, width_, height_);
     }
-    bool isGLContextCurrent() const override { return eglGetCurrentContext() == context_; }
+#ifdef _WIN32
+    bool isGLContextCurrent() const override { return window_ && glfwGetCurrentContext() == window_; }
+#else
+    bool isGLContextCurrent() const override { return context_ && eglGetCurrentContext() == context_; }
+#endif
     bool usesCudaGLInterop() const override { return interop_; }
     GLuint sceneColorTexture() const override { return color_buffer_; }
     std::array<GLuint, 3> colorBits() const override { return {8, 8, 8}; }
@@ -59,6 +73,38 @@ public:
     const char *deviceVendor() const { return vendor_.c_str(); }
 
 private:
+#ifdef _WIN32
+    void initContext() {
+        if (!glfwInit()) throw std::runtime_error("Unable to initialize GLFW");
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        // The renderer's framebuffer is offscreen, so the window size is irrelevant.
+        window_ = glfwCreateWindow(16, 16, "MEEP bench", nullptr, nullptr);
+        if (!window_) {
+            glfwTerminate();
+            throw std::runtime_error("Unable to create a hidden OpenGL 3.3 window");
+        }
+        glfwMakeContextCurrent(window_);
+
+        glewExperimental = GL_TRUE;
+        const GLenum status = glewInit();
+        if (status != GLEW_OK)
+            throw std::runtime_error(std::string("glewInit failed: ") +
+                                     reinterpret_cast<const char *>(glewGetErrorString(status)));
+        if (!GLEW_VERSION_3_3) throw std::runtime_error("OpenGL 3.3 is unavailable");
+        glGetError();
+        vendor_ = reinterpret_cast<const char *>(glGetString(GL_VENDOR));
+
+        std::fprintf(stderr,
+                     "Presentation: none (hidden GLFW window)\n"
+                     "OpenGL renderer: %s\n"
+                     "OpenGL version: %s\n",
+                     reinterpret_cast<const char *>(glGetString(GL_RENDERER)),
+                     reinterpret_cast<const char *>(glGetString(GL_VERSION)));
+    }
+#else
     void initContext() {
         auto query_devices = reinterpret_cast<PFNEGLQUERYDEVICESEXTPROC>(
             eglGetProcAddress("eglQueryDevicesEXT"));
@@ -150,6 +196,8 @@ private:
                      reinterpret_cast<const char *>(glGetString(GL_VERSION)));
     }
 
+#endif
+
     void initFramebuffer() {
         glGenFramebuffers(1, &framebuffer_);
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
@@ -211,9 +259,13 @@ private:
 
     int width_;
     int height_;
+#ifdef _WIN32
+    GLFWwindow *window_ = nullptr;
+#else
     EGLDisplay display_ = EGL_NO_DISPLAY;
     EGLSurface surface_ = EGL_NO_SURFACE;
     EGLContext context_ = EGL_NO_CONTEXT;
+#endif
     std::string vendor_;
     bool interop_ = false;
     GLuint framebuffer_ = 0;

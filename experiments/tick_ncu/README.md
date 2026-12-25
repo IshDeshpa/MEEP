@@ -19,7 +19,27 @@ rescales from `gen_worlds.py`: the same 16 spheres and radii, with each center a
 the same relative position, `(c+0.5)/old·new − 0.5`. The JSONs go in `worlds/`
 and the binaries in `src/worlds/elem_spheres_NxNxN.bin`.
 
-## Reproduce
+## Windows and Linux: bench.py
+
+`bench.py` builds feature variants with CMake and runs the tests, timings, render
+benchmark and NCU captures; see its docstring. On Windows it reuses the toolchain
+settings in `src/build/glfw-windows`, so configure the game there first.
+
+```sh
+python ../../src/tests/gen_world.py --json worlds/elem_spheres_r10_100x100x100.json elem_spheres_r10_100x100x100.bin
+python ../../src/tests/gen_world.py --json worlds/elem_spheres_500x200x500.json elem_spheres_500x200x500.bin
+python bench.py build
+python bench.py test tm1_a1_p0_d1
+python bench.py timing
+python bench.py render
+python bench.py ncu
+```
+
+With AGE, tiles stay awake until every cell reaches max age (tick 960), so DIRTY
+timings are only representative after that. Use `--ticks 2000` or more and check
+the per-tick CSV.
+
+## Reproduce (Makefile scripts, Linux)
 
 ```sh
 python3 gen_worlds.py                       # default sizes 100 150 200 250 300 400 500
