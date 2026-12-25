@@ -28,7 +28,7 @@ DEFINE_ENUM_LUT_SIZED(ELEMENT_COLOR_LUT, Element, Color, ELEMENT_COUNT,
     { 35, 175,  60, 255}, // NATURE
     {220, 230, 240,  45}, // STEAM
     {255, 105,  15, 150}, // FIRE
-    {175, 255,   0, 230}, // ACID
+    {175, 255,   0, 150}, // ACID
     {110, 240, 255, 128}, // ICE
     {255, 205, 150,  20}, // HOTAIR
     {255, 202,  21, 240}, // EXPLOSION
