@@ -314,6 +314,7 @@ void checkWorld(size_t n, size_t m, size_t k, LUT& lut, DeviceLUTView& host_lut,
 
     for (size_t tick = 0; tick < ticks; ++tick) {
         const size_t phase = (tick >> 1) & 1, face = tick & 1;
+        const size_t orientation = face ^ ((tick >> 2) & 1);
         const bool age_step = tick % AGE_TICK_PERIOD == 0;
         const Grid& grid = grids[phase];
         if (face == 0) {
@@ -348,7 +349,7 @@ void checkWorld(size_t n, size_t m, size_t k, LUT& lut, DeviceLUTView& host_lut,
                     const CubeTile aged = age_step ? refAgeTile(tile, true) : tile;
                     for (unsigned c = 0; c < 8; ++c)
                         lifecycle_changes += aged.cells[c].elem != tile.cells[c].elem;
-                    const CubeTile result = referenceTransition(host_lut, aged, face);
+                    const CubeTile result = referenceTransition(host_lut, aged, orientation);
                     for (unsigned c = 0; c < 8; ++c) next[indices[c]] = result.cells[c];
                     const bool dirty = tileBits(result) != tileBits(tile) || !refTileSettled(result);
                     changes[phase][id] = changes[phase][id] || dirty;
@@ -405,7 +406,7 @@ int main(int argc, char* argv[]) {
         checkHelpers();
         checkDeviceAging();
 
-        LUT lut(lut_path.c_str());
+        LUT lut(lut_path.string().c_str());
         std::vector<AgeLUTEntry> host_entries(std::filesystem::file_size(lut_path) /
                                               sizeof(AgeLUTEntry));
         std::ifstream file(lut_path, std::ios::binary);

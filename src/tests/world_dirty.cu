@@ -162,7 +162,7 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
               << "), free=" << free_bytes << ", used=" << total_bytes - free_bytes << '\n';
     require(required_bytes <= free_bytes, "Insufficient VRAM for test case");
     const auto rules = makeRules(mode);
-    LUT lut((std::filesystem::path(MEEP_SRC_DIR) / "state/test1.bin").c_str());
+    LUT lut((std::filesystem::path(MEEP_SRC_DIR) / "state/test1.bin").string().c_str());
     CUDA_CHECK(cudaMemcpy(lut.d_lut, rules.data(), FACE_LUT_SIZE, cudaMemcpyHostToDevice));
     WorldState world(n, m, k);
     std::vector<Cell> current(world.world, world.world + cell_count);
@@ -187,6 +187,7 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
     size_t sleeping = 0;
     for (size_t tick = 0; tick < 32; ++tick) {
         const size_t phase = (tick >> 1) & 1, face = tick & 1;
+        const size_t orientation = face ^ ((tick >> 2) & 1);
         const auto& grid = grids[phase];
         if (face == 0) {
             for (size_t tx = 0; tx < grid[0]; ++tx)
@@ -212,7 +213,7 @@ void checkWorld(size_t n, size_t m, size_t k, unsigned mode) {
                     const unsigned x_faces[2][4] = {{2, 3, 0, 1}, {6, 7, 4, 5}};
                     const unsigned z_faces[2][4] = {{3, 7, 1, 5}, {2, 6, 0, 4}};
                     for (unsigned f = 0; f < 2; ++f) {
-                        const auto& corners = face == 0 ? x_faces[f] : z_faces[f];
+                        const auto& corners = orientation == 0 ? x_faces[f] : z_faces[f];
                         unsigned key = 0;
                         for (unsigned c : corners)
                             key = (key << 4) | unsigned(current[indices[c]].elem);

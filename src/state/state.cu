@@ -88,10 +88,10 @@ static uint32_t probabilityHash(uint32_t value) {
 
 #endif
 
-__device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase MEEP_PROB_PARAM);
+__device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t orientation MEEP_PROB_PARAM);
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
-                                  uint32_t face_phase MEEP_AGE_PARAM MEEP_PROB_PARAM);
+                                  uint32_t face_phase, uint32_t orientation MEEP_AGE_PARAM MEEP_PROB_PARAM);
 
 static_assert(FACE_TRANSITION && !CUBE_TRANSITION,
               "Only face transitions are implemented");
@@ -697,6 +697,9 @@ void DeviceWorldView::writeTile(Coord c, const CubeTile& tile) const noexcept {
 void WorldState::updateWorld(std::size_t tick, LUT& lut) {
     const uint32_t tile_phase = (tick >> 1) & 1;
     const uint32_t face_phase = tick & 1;
+    // face_phase is the pass within a tile phase; the first pass does most of the
+    // movement, so alternate which faces go first or sideways motion favors one axis.
+    const uint32_t orientation = face_phase ^ ((tick >> 2) & 1);
     const uint32_t tile_count = device_view.tileCount(tile_phase);
 
 #ifdef MEEP_FEATURE_TILEMAJOR
@@ -729,7 +732,8 @@ void WorldState::updateWorld(std::size_t tick, LUT& lut) {
         lut.deviceView(),
         tile_count,
         tile_phase,
-        face_phase MEEP_AGE_ARG MEEP_PROB_ARG);
+        face_phase,
+        orientation MEEP_AGE_ARG MEEP_PROB_ARG);
 
     CUDA_CHECK(cudaGetLastError());
 }
@@ -841,7 +845,7 @@ __device__ __forceinline__ static uint64_t tileToBits(const CubeTile& tile) {
 
 // One tile step: aging (AGE), then the face transition.
 __device__ __forceinline__ static CubeTile advanceTile(DeviceLUTView lut, CubeTile tile,
-                                                      uint32_t face_phase MEEP_AGE_PARAM MEEP_PROB_PARAM) {
+                                                      uint32_t orientation MEEP_AGE_PARAM MEEP_PROB_PARAM) {
 #if MEEP_FEATURE_AGE
     /// Increment ages and attempt lifecycle transitions only on aging events.
     if (age_step) {
@@ -852,7 +856,7 @@ __device__ __forceinline__ static CubeTile advanceTile(DeviceLUTView lut, CubeTi
         #endif
     }
 #endif
-    return stateTransition(lut, tile, face_phase MEEP_PROB_ARG);
+    return stateTransition(lut, tile, orientation MEEP_PROB_ARG);
 }
 
 #if MEEP_FEATURE_AGE && defined(MEEP_FEATURE_DIRTY) && !defined(MEEP_FEATURE_TILEMAJOR)
@@ -914,7 +918,7 @@ __device__ __forceinline__ static uint64_t gatherTileBits(
 
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
-                                  uint32_t face_phase MEEP_AGE_PARAM MEEP_PROB_PARAM) {
+                                  uint32_t face_phase, uint32_t orientation MEEP_AGE_PARAM MEEP_PROB_PARAM) {
     const uint32_t tile_id = blockIdx.x * blockDim.x + threadIdx.x;
     // No early return: every lane must reach the warp ballot below.
     const bool in_range = tile_id < tile_count;
@@ -941,7 +945,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
             before = loadTileBits(own, tile_id);
         }
         const CubeTile tile = bitsToTile(before);
-        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_TILE_ARG MEEP_PROB_TILE_ARG);
+        const CubeTile next_tile = advanceTile(lut, tile, orientation MEEP_AGE_TILE_ARG MEEP_PROB_TILE_ARG);
         const uint64_t after = tileToBits(next_tile);
         // The gather tick must write: tiles[tile_phase] may hold stale cells.
         if (face_phase == 0 || after != before)
@@ -973,7 +977,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 // In place: a phase's tiles are disjoint, so no thread sees a partial update.
 __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                                   uint32_t tile_count, uint32_t tile_phase,
-                                  uint32_t face_phase MEEP_AGE_PARAM MEEP_PROB_PARAM) {
+                                  uint32_t face_phase, uint32_t orientation MEEP_AGE_PARAM MEEP_PROB_PARAM) {
     const uint32_t tile_id = blockIdx.x * blockDim.x + threadIdx.x;
     // No early return: every lane must reach the warp ballot below.
     const bool in_range = tile_id < tile_count;
@@ -993,7 +997,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
                            static_cast<int>(2 * ty + tile_phase) - 1,
                            static_cast<int>(2 * tz + tile_phase) - 1);
         const CubeTile tile = buffers.readTile(origin);
-        const CubeTile next_tile = advanceTile(lut, tile, face_phase MEEP_AGE_TILE_ARG MEEP_PROB_TILE_ARG);
+        const CubeTile next_tile = advanceTile(lut, tile, orientation MEEP_AGE_TILE_ARG MEEP_PROB_TILE_ARG);
         // Unchanged tiles (any byte, state bits included) need no store.
         if (tileToBits(next_tile) != tileToBits(tile))
             buffers.writeTile(origin, next_tile);
@@ -1020,7 +1024,7 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 }
 #endif // buffer model
 
-__device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t face_phase MEEP_PROB_PARAM) {
+__device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t orientation MEEP_PROB_PARAM) {
 
     CubeTile next_tile = tile;
 
@@ -1028,7 +1032,7 @@ __device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uin
     for (unsigned face = 0; face < 2; ++face) {
         unsigned tl, tr, bl, br;
 
-        if (face_phase == 0) {
+        if (orientation == 0) {
             // X faces.
             tl = face == 0 ? 2 : 6;
             tr = face == 0 ? 3 : 7;
