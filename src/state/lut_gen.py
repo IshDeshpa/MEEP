@@ -211,7 +211,10 @@ def chooseEmission(elems):
     return min(candidates)  # choose the first one in case of a tie
 
 
-def applyGravity(elems, origins=None, moved=None):
+# (top, bottom) pairs that only sink in the rare outcome (PROBABILITY builds).
+SLOW_SINKING_PAIRS = {(Elem.EARTH, Elem.SAND)}
+
+def applyGravity(elems, origins=None, moved=None, slow_sinking=True):
     outputs = elems.copy()
     moved = [False] * len(elems) if moved is None else moved.copy()
 
@@ -221,6 +224,9 @@ def applyGravity(elems, origins=None, moved=None):
 
         # Explosion movement is handled by explosionScatter().
         if Elem.EXPLOSION in (outputs[top], outputs[bottom]):
+            continue
+
+        if not slow_sinking and (outputs[top], outputs[bottom]) in SLOW_SINKING_PAIRS:
             continue
 
         # Keep the existing FIRE/AIR restriction.
@@ -252,6 +258,26 @@ def applyGravity(elems, origins=None, moved=None):
             moved[bottom] = True
 
     return outputs, moved
+
+# Gravity for SLOW_SINKING_PAIRS alone, for the outcome without other movement.
+def slowSink(elems, moved, origins=None):
+    outputs = elems.copy()
+    has_moved = moved.copy()
+
+    for top, bottom in ((0, 2), (1, 3)):
+        if has_moved[top] or has_moved[bottom]:
+            continue
+        if (outputs[top], outputs[bottom]) not in SLOW_SINKING_PAIRS:
+            continue
+
+        outputs[top], outputs[bottom] = outputs[bottom], outputs[top]
+        if origins is not None:
+            origins[top], origins[bottom] = origins[bottom], origins[top]
+
+        has_moved[top] = True
+        has_moved[bottom] = True
+
+    return outputs, has_moved
 
 def diagonalFlow(elems, moved, origins=None):
     outputs = elems.copy()
@@ -589,7 +615,7 @@ def contactReactions(elems, moved, origins=None):
     return outputs, has_moved
 
 
-def evalTile(tile, with_age=False, drift=False, movement=True, flame_tips=False, flame_rise=False, explosion_scatter=False, slow_reactions=True, solid_flutter=False):
+def evalTile(tile, with_age=False, drift=False, movement=True, flame_tips=False, flame_rise=False, explosion_scatter=False, slow_reactions=True, slow_sinking=True, solid_flutter=False):
     original = decodeTile(tile)
 
     origins = list(range(len(original)))
@@ -602,9 +628,11 @@ def evalTile(tile, with_age=False, drift=False, movement=True, flame_tips=False,
         current, moved = horizontalFlow(current, moved, origins)
 
     if movement:
-        current, moved = applyGravity(current, origins, moved)
+        current, moved = applyGravity(current, origins, moved, slow_sinking)
         current, moved = diagonalFlow(current, moved, origins)
         current, moved = liquidSpread(current, moved, origins)
+    elif slow_sinking:
+        current, moved = slowSink(current, moved, origins)
 
     if solid_flutter:
         current, moved = solidFlutter(current, moved, origins)
@@ -921,6 +949,7 @@ def generateProbabilityLUT(with_age=False):
             flame_rise=False,
             explosion_scatter=False,
             slow_reactions=False,
+            slow_sinking=False,
         )
 
         alternative = evalTile(
@@ -932,6 +961,7 @@ def generateProbabilityLUT(with_age=False):
             flame_rise=True,
             explosion_scatter=True,
             slow_reactions=True,
+            slow_sinking=True,
             solid_flutter=True,
         )
 
@@ -939,9 +969,14 @@ def generateProbabilityLUT(with_age=False):
             normal = packAgeEntry(*normal)
             alternative = packAgeEntry(*alternative)
 
-        present = set(decodeTile(tile))
+        elems = decodeTile(tile)
+        present = set(elems)
+        sinking = {(elems[0], elems[2]), (elems[1], elems[3])}
 
-        if any(pair <= present for pair in SLOW_REACTION_PAIRS):
+        if (
+            any(pair <= present for pair in SLOW_REACTION_PAIRS)
+            or sinking & SLOW_SINKING_PAIRS
+        ):
             code = 0b00  # 1.6% alternative.
         elif present & {Elem.FIRE, Elem.SAND, Elem.EARTH}:
             code = 0b01  # 6.25% alternative.
