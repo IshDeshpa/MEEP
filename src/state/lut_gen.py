@@ -91,7 +91,8 @@ rules = {
         Elem.HOTAIR: Elem.STEAM
     },
     Elem.LAVA: {
-        Elem.WATER: Elem.EARTH, Elem.ICE: Elem.EARTH
+        Elem.WATER: Elem.EARTH, Elem.ICE: Elem.EARTH,
+        Elem.ACID: Elem.AIR
     },
     Elem.EARTH: {
         Elem.ACID: Elem.AIR,
@@ -112,8 +113,8 @@ rules = {
         # Used up by whatever it dissolves.
         Elem.WATER: Elem.AIR, Elem.EARTH: Elem.AIR,
         Elem.SAND: Elem.AIR, Elem.NATURE: Elem.AIR,
-        Elem.ICE: Elem.AIR,
-        Elem.FIRE: Elem.STEAM, Elem.LAVA: Elem.STEAM
+        Elem.ICE: Elem.AIR, Elem.LAVA: Elem.AIR,
+        Elem.FIRE: Elem.AIR
     },
     Elem.ICE: {
         Elem.ACID: Elem.AIR, Elem.LAVA: Elem.AIR,
@@ -553,24 +554,36 @@ SLOW_REACTION_PAIRS = {
     frozenset((Elem.NATURE, Elem.FIRE)),
 }
 
-# Lava is unchanged by both pairs, so one lava cell can affect every neighbour.
+# Acid and lava use each other up one for one. Lava survives igniting nature, so
+# one lava cell can ignite every neighbour, even while acid consumes it.
 def contactReactions(elems, moved, origins=None):
     outputs = elems.copy()
     has_moved = moved.copy()
 
     for i in range(len(elems)):
+        if has_moved[i]:
+            continue
+
         for j in neighbours[i]:
             if frozenset((elems[i], elems[j])) not in CONTACT_REACTION_PAIRS:
                 continue
 
-            result = react(elems[i], elems[j])
-            if result == elems[i]:
+            result_i = react(elems[i], elems[j])
+            result_j = react(elems[j], elems[i])
+            if result_i == elems[i]:
                 continue
 
-            outputs[i] = result
-            has_moved[i] = True  # Done for this pass.
-            if origins is not None:
-                origins[i] = RESET_AGE
+            changed = [(i, result_i)]
+            if result_j != elems[j]:
+                if has_moved[j]:
+                    continue  # Already used up by another cell.
+                changed.append((j, result_j))
+
+            for k, result in changed:
+                outputs[k] = result
+                has_moved[k] = True  # Done for this pass.
+                if origins is not None:
+                    origins[k] = RESET_AGE
             break
 
     return outputs, has_moved
