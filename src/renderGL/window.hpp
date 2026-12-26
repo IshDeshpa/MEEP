@@ -76,10 +76,12 @@ public:
 
   std::pair<double, double> consumeMouseMove();
   std::pair<bool, bool> consumeMouseClicks();
-  // Whole scroll steps since the last call; fractions carry over.
-  int consumeScroll();
+  // Whole scroll steps since the last call, without and with Shift held;
+  // fractions carry over.
+  std::pair<int, int> consumeScroll();
 
   void setSelectedMaterial(int id) { selected_material.store(id); }
+  void setPlacementRadius(int radius) { placement_radius.store(radius); }
   // Pass string literals: the pointer is shared with the render thread.
   void setPlacementStatus(const char *message) { placement_status.store(message); }
 
@@ -218,9 +220,11 @@ private:
   std::pair<double, double> pending_move{0, 0};
   std::pair<bool, bool> pending_clicks{false, false};
   double pending_scroll = 0;
+  double pending_shift_scroll = 0;
 
   std::atomic<int> selected_material{1};
-  std::atomic<const char *> placement_status{"Scroll: select | Left click: place"};
+  std::atomic<int> placement_radius{1};
+  std::atomic<const char *> placement_status{"Scroll: element | Shift+scroll: size | Left click: place"};
 
   enum class UIEventType {
     Motion,

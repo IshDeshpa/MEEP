@@ -41,15 +41,22 @@ std::unique_ptr<LUT> lut;
 std::mutex world_mutex;
 
 #ifdef MEEP_ENABLE_GL_INTEROP
-// Scroll picks a material, left click places it.
+// Scroll picks a material, Shift+scroll a radius, and left click places the sphere.
 static void placementUpdate(GameWindow& window, Camera& camera, bool place) {
   static int material = 1; // Input thread only. Elements 1-15; AIR is not placeable.
 
-  if (const int scroll = window.consumeScroll(); scroll != 0) {
+  static int radius = 1;
+
+  const auto [scroll, shift_scroll] = window.consumeScroll();
+  if (scroll != 0) {
     material = ((material - 1 + scroll) % 15 + 15) % 15 + 1;
     window.setSelectedMaterial(material);
-    window.setPlacementStatus("Left click: place within 2 blocks");
   }
+  if (shift_scroll != 0) {
+    radius = std::clamp(radius + shift_scroll, 1, MAX_PLACEMENT_RADIUS);
+    window.setPlacementRadius(radius);
+  }
+  if (scroll != 0 || shift_scroll != 0) window.setPlacementStatus("Left click: place");
 
   if (!place) return;
 
@@ -58,7 +65,7 @@ static void placementUpdate(GameWindow& window, Camera& camera, bool place) {
     std::lock_guard lock(world_mutex);
     world->waitForTick();
     window.setPlacementStatus(
-        placeAlongRay(*world, origin, direction, static_cast<Element>(material)));
+        placeSphere(*world, origin, direction, radius, static_cast<Element>(material)));
   } catch (const std::exception& error) {
     window.setPlacementStatus("Placement failed: see console");
     std::cerr << "Placement failed: " << error.what() << '\n';
@@ -157,7 +164,7 @@ int main(int argc, char* argv[]){
                 << "Mouse input: GLFW; --no-raw-mouse uses bounded motion, --center-mouse recenters it.\n"
                 << "Mouse sensitivity: radians per input unit (default " << MOUSE_SENSITIVITY
                 << "; --mouse-sensitivity overrides this; 0 disables mouse look).\n"
-                << "Scroll selects a material; left click places it.\n"
+                << "Scroll selects a material, Shift+scroll its radius; left click places a sphere.\n"
                 << "Aliases: -x for -n, -y for -m, -z for -k.\n"
                 << "Storage adds one BLOCK cell on each side (+2 per dimension).\n";
       return 0;
@@ -342,7 +349,7 @@ int main(int argc, char* argv[]){
     std::jthread t4{[&](std::stop_token stop_token){
       while(!stop_token.stop_requested()){
         printf("%s %.2f TPS\n", world_tick.name.c_str(), world_tick.averageTPS(10));
-        printf("%s %.2f TPS\n", render_tick.name.c_str(), render_tick.averageTPS(10));
+        printf("%s %.2f FPS\n", render_tick.name.c_str(), render_tick.averageTPS(10));
         printf("%s %.2f TPS\n", input_tick.name.c_str(), input_tick.averageTPS(10));
         printf("Max FPS achievable = %.2f\n", render_tick.maxTPS(10));
         fflush(stdout);

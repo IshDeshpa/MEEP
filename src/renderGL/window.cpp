@@ -217,20 +217,27 @@ void GameWindow::buttonCallback(
   }
 }
 
-void GameWindow::scrollCallback(GLFWwindow *w, double, double y) {
+void GameWindow::scrollCallback(GLFWwindow *w, double x, double y) {
   auto &self = from(w);
 
-  if (!self.captured || !std::isfinite(y)) return;
+  if (!self.captured || !std::isfinite(x) || !std::isfinite(y)) return;
 
   std::lock_guard lock(self.input_mutex);
-  self.pending_scroll = std::clamp(self.pending_scroll + y, -1000.0, 1000.0);
+  const bool shift = self.held_keys.test(16) || self.held_keys.test(17);
+  double &pending = shift ? self.pending_shift_scroll : self.pending_scroll;
+
+  // macOS turns Shift+scroll into horizontal scrolling.
+  const double steps = shift && y == 0 ? x : y;
+  pending = std::clamp(pending + steps, -1000.0, 1000.0);
 }
 
-int GameWindow::consumeScroll() {
+std::pair<int, int> GameWindow::consumeScroll() {
   std::lock_guard lock(input_mutex);
   const int steps = static_cast<int>(pending_scroll);
+  const int shift_steps = static_cast<int>(pending_shift_scroll);
   pending_scroll -= steps;
-  return steps;
+  pending_shift_scroll -= shift_steps;
+  return {steps, shift_steps};
 }
 
 void GameWindow::focusCallback(GLFWwindow *w, int focused) {
@@ -299,6 +306,7 @@ void GameWindow::releaseInput() {
     pending_move = {0, 0};
     pending_clicks = {false, false};
     pending_scroll = 0;
+    pending_shift_scroll = 0;
   }
 
   std::lock_guard lock(ui_mutex);
@@ -613,13 +621,13 @@ void GameWindow::drawSliders(double render_tps) {
   ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
   ImGui::SetNextWindowBgAlpha(0.5f);
   ImGui::Begin(
-      "Render TPS",
+      "Render FPS",
       nullptr,
       ImGuiWindowFlags_NoDecoration |
       ImGuiWindowFlags_AlwaysAutoResize |
       ImGuiWindowFlags_NoSavedSettings |
       ImGuiWindowFlags_NoInputs);
-  ImGui::Text("Render: %.1f TPS", render_tps);
+  ImGui::Text("Render: %.1f FPS", render_tps);
   ImGui::End();
 
   ImGui::SetNextWindowPos(
@@ -673,7 +681,7 @@ void GameWindow::drawSliders(double render_tps) {
     draw->AddLine(left, right, color, 3.0F);
     draw->AddLine(top, bottom, color, 3.0F);
 
-    // Selected material and last placement result, under the crosshair.
+    // Selected material, sphere radius and last placement result, under the crosshair.
     static constexpr const char *names[] = {
         "AIR", "WATER", "EARTH", "LAVA", "NATURE", "STEAM", "FIRE", "ACID",
         "ICE", "HOTAIR", "EXPLOSION", "SAND", "BOMB", "BLOCK", "EMITTER", "VOID"};
@@ -688,6 +696,7 @@ void GameWindow::drawSliders(double render_tps) {
     };
     drawCentered(names[std::clamp(selected_material.load(), 0, 15)],
                  IM_COL32(101, 210, 154, 255));
+    drawCentered(("Radius " + std::to_string(placement_radius.load())).c_str(), color);
     drawCentered(placement_status.load(), color);
   }
 

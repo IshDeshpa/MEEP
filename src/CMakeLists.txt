@@ -325,7 +325,7 @@ add_custom_target(run
 include(CTest)
 if(BUILD_TESTING)
   # The old render/ tests require the retired backend; world_padding is stale.
-  foreach(test scan_test sort_test visible_test world_blank world_dirty world_age bw_test tick_bench render_bench headless)
+  foreach(test scan_test sort_test visible_test placement_test world_blank world_dirty world_age bw_test tick_bench render_bench headless)
     if(EXISTS "${SRC_ROOT}/tests/${test}.cu")
       set(test_source "${SRC_ROOT}/tests/${test}.cu")
     else()
@@ -363,7 +363,7 @@ if(BUILD_TESTING)
     endif()
   endforeach()
   # Build registered tests explicitly with the check target; benchmarks are opt-in.
-  foreach(test scan_test sort_test visible_test world_blank world_dirty world_age)
+  foreach(test scan_test sort_test visible_test placement_test world_blank world_dirty world_age)
     set(test_args)
     if(test STREQUAL "world_blank" OR test STREQUAL "world_age")
       set(test_args "${LUT_OUTPUT}")
@@ -376,7 +376,7 @@ if(BUILD_TESTING)
   endforeach()
   add_custom_target(check
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure -C $<CONFIG>
-    DEPENDS scan_test sort_test visible_test world_blank world_dirty world_age lut
+    DEPENDS scan_test sort_test visible_test placement_test world_blank world_dirty world_age lut
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}" USES_TERMINAL VERBATIM)
 endif()
 
