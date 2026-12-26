@@ -25,6 +25,12 @@ constexpr double PLAYER_SPEED = 22.0; // Blocks per second.
 // Every cell ages by one on ticks where tick % AGE_TICK_PERIOD == 0.
 constexpr unsigned AGE_TICK_PERIOD = 64;
 static_assert(AGE_TICK_PERIOD > 0);
+
+// PROBABILITY builds: explosions age on their own faster beat, and stop growing
+// at EXPLOSION_GROWTH_AGE.
+constexpr unsigned EXPLOSION_TICK_PERIOD = 8;
+constexpr unsigned EXPLOSION_GROWTH_AGE = 8;
+static_assert(AGE_TICK_PERIOD % EXPLOSION_TICK_PERIOD == 0);
 #endif
 
 constexpr float LIGHT_SOURCE_AMBIENT = 0.3F;

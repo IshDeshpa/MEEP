@@ -57,7 +57,7 @@ properties = {
     Elem.WATER:   {"density": 2, "movable": True},
     Elem.LAVA:    {"density": 5, "movable": True},
     Elem.EARTH:   {"density": 6, "movable": True},
-    Elem.NATURE:  {"density": 6, "movable": True},
+    Elem.NATURE:  {"density": 3, "movable": True},
     Elem.STEAM:   {"density": 0, "movable": True},
     Elem.FIRE:    {"density": 0, "movable": True},
     Elem.ACID:    {"density": 2, "movable": True},
@@ -211,8 +211,19 @@ def chooseEmission(elems):
     return min(candidates)  # choose the first one in case of a tie
 
 
-# (top, bottom) pairs that only sink in the rare outcome (PROBABILITY builds).
-SLOW_SINKING_PAIRS = {(Elem.EARTH, Elem.SAND)}
+# (top, bottom) pairs that only sink in the alternative outcome (PROBABILITY builds).
+SLOW_SINKING_PAIRS = {(Elem.EARTH, Elem.SAND), (Elem.SAND, Elem.HOTAIR)}
+
+# Solids rest on each other whatever their density, except for SLOW_SINKING_PAIRS.
+SOLIDS = (Elem.EARTH, Elem.NATURE, Elem.ICE, Elem.SAND, Elem.BOMB)
+
+def canSink(top, bottom):
+    if top in SOLIDS and bottom in SOLIDS and (top, bottom) not in SLOW_SINKING_PAIRS:
+        return False
+
+    top_p = properties.get(top, reserved_properties)
+    bot_p = properties.get(bottom, reserved_properties)
+    return top_p["movable"] and bot_p["movable"] and top_p["density"] > bot_p["density"]
 
 def applyGravity(elems, origins=None, moved=None, slow_sinking=True):
     outputs = elems.copy()
@@ -237,14 +248,7 @@ def applyGravity(elems, origins=None, moved=None, slow_sinking=True):
         ):
             continue
 
-        top_p = properties.get(outputs[top], reserved_properties)
-        bot_p = properties.get(outputs[bottom], reserved_properties)
-
-        if (
-            top_p["movable"]
-            and bot_p["movable"]
-            and top_p["density"] > bot_p["density"]
-        ):
+        if canSink(outputs[top], outputs[bottom]):
             outputs[top], outputs[bottom] = (
                 outputs[bottom], outputs[top]
             )
@@ -279,7 +283,27 @@ def slowSink(elems, moved, origins=None):
 
     return outputs, has_moved
 
-def diagonalFlow(elems, moved, origins=None):
+# Hot air carries the sand below it upward.
+def hotAirLift(elems, moved, origins=None):
+    outputs = elems.copy()
+    has_moved = moved.copy()
+
+    for top, bottom in ((0, 2), (1, 3)):
+        if has_moved[top] or has_moved[bottom]:
+            continue
+        if (outputs[top], outputs[bottom]) != (Elem.HOTAIR, Elem.SAND):
+            continue
+
+        outputs[top], outputs[bottom] = outputs[bottom], outputs[top]
+        if origins is not None:
+            origins[top], origins[bottom] = origins[bottom], origins[top]
+
+        has_moved[top] = True
+        has_moved[bottom] = True
+
+    return outputs, has_moved
+
+def diagonalFlow(elems, moved, origins=None, slow_sinking=True):
     outputs = elems.copy()
     hasMoved = moved.copy()
 
@@ -303,6 +327,8 @@ def diagonalFlow(elems, moved, origins=None):
 
         # prioritize straight for now
         if outputs[straight] == Elem.AIR:
+            continue
+        if not slow_sinking and (outputs[source], outputs[diagonal]) in SLOW_SINKING_PAIRS:
             continue
         # no diagonal space
         if outputs[source] in liquids:
@@ -456,7 +482,6 @@ def explosionScatter(elems, moved, origins=None):
         Elem.AIR,
         Elem.HOTAIR,
         Elem.STEAM,
-        Elem.FIRE,
     )
 
     # Diagonal first, horizontal next, vertical fallback.
@@ -507,13 +532,52 @@ def explosionScatter(elems, moved, origins=None):
 
     return outputs, has_moved
 
-# A falling grain occasionally shifts sideways instead of dropping.
+# What an explosion can replace. Solids block it, and so does the fire it leaves behind.
+BLASTABLE = (Elem.AIR, Elem.HOTAIR, Elem.STEAM, Elem.WATER, Elem.ACID, Elem.SAND, Elem.NATURE)
+
+# Explosion replaces its soft neighbours. Each new cell copies the age of the explosion
+# beside it, or else above or below it, so a blast shares one clock and two blasts
+# share the space between them. Bombs react instead, starting a blast of their own.
+def explosionGrow(elems, moved, origins=None):
+    outputs = elems.copy()
+    has_moved = moved.copy()
+
+    for i in range(len(elems)):
+        if has_moved[i] or elems[i] not in BLASTABLE:
+            continue
+
+        for source in (i ^ 1, i ^ 2):
+            if elems[source] != Elem.EXPLOSION:
+                continue
+
+            outputs[i] = Elem.EXPLOSION
+            has_moved[i] = True
+            if origins is not None:
+                origins[i] = origins[source]
+            break
+
+    return outputs, has_moved
+
+# A falling grain, or sand in hot air, occasionally shifts sideways.
 def solidFlutter(elems, moved, origins=None):
     outputs = elems.copy()
     has_moved = moved.copy()
 
     granular = (Elem.SAND, Elem.EARTH)
     gases = (Elem.AIR, Elem.HOTAIR, Elem.STEAM)
+
+    for source, destination in ((2, 3), (3, 2)):
+        if has_moved[source] or has_moved[destination]:
+            continue
+        if (outputs[source], outputs[destination]) != (Elem.SAND, Elem.HOTAIR):
+            continue
+
+        outputs[source], outputs[destination] = outputs[destination], outputs[source]
+        if origins is not None:
+            origins[source], origins[destination] = origins[destination], origins[source]
+
+        has_moved[source] = True
+        has_moved[destination] = True
 
     for source, destination, below in ((0, 1, 2), (1, 0, 3)):
         if has_moved[source] or has_moved[destination]:
@@ -525,12 +589,8 @@ def solidFlutter(elems, moved, origins=None):
         ):
             continue
 
-        # Only while falling: something lighter must be below.
-        support = properties.get(outputs[below], reserved_properties)
-        if (
-            not support["movable"]
-            or properties[outputs[source]]["density"] <= support["density"]
-        ):
+        # Only while falling.
+        if not canSink(outputs[source], outputs[below]):
             continue
 
         outputs[source], outputs[destination] = (
@@ -564,11 +624,20 @@ neighbours = (
     (1,2)
 )
 
-# Reactions that always happen on contact: they run before movement and before
-# all other reactions, so neither gravity nor AIR + LAVA can pre-empt them.
-CONTACT_REACTION_PAIRS = {
+# Contact reactions that set nature on fire. PROBABILITY builds skip them in the
+# alternative outcome, so each contact ignites about 94% of the time.
+IGNITION_PAIRS = {
     frozenset((Elem.NATURE, Elem.LAVA)),
+    frozenset((Elem.NATURE, Elem.FIRE)),
+}
+
+# Reactions that run before movement and before all other reactions, so neither
+# gravity nor AIR + FIRE/LAVA can pre-empt them.
+CONTACT_REACTION_PAIRS = IGNITION_PAIRS | {
     frozenset((Elem.ACID, Elem.LAVA)),
+    frozenset((Elem.BOMB, Elem.FIRE)),
+    frozenset((Elem.BOMB, Elem.LAVA)),
+    frozenset((Elem.BOMB, Elem.EXPLOSION)),
 }
 
 # Reactions that only happen in the rare (1/64) outcome.
@@ -577,12 +646,11 @@ SLOW_REACTION_PAIRS = {
     frozenset((Elem.ACID, Elem.EARTH)),
     frozenset((Elem.ACID, Elem.NATURE)),
     frozenset((Elem.ACID, Elem.ICE)),
-    frozenset((Elem.NATURE, Elem.FIRE)),
 }
 
-# Acid and lava use each other up one for one. Lava survives igniting nature, so
-# one lava cell can ignite every neighbour, even while acid consumes it.
-def contactReactions(elems, moved, origins=None):
+# Acid and lava use each other up one for one. Lava and fire survive igniting
+# nature, so one cell can ignite every neighbour, even while acid consumes it.
+def contactReactions(elems, moved, origins=None, ignition=True):
     outputs = elems.copy()
     has_moved = moved.copy()
 
@@ -591,7 +659,8 @@ def contactReactions(elems, moved, origins=None):
             continue
 
         for j in neighbours[i]:
-            if frozenset((elems[i], elems[j])) not in CONTACT_REACTION_PAIRS:
+            pair = frozenset((elems[i], elems[j]))
+            if pair not in CONTACT_REACTION_PAIRS or (not ignition and pair in IGNITION_PAIRS):
                 continue
 
             result_i = react(elems[i], elems[j])
@@ -615,32 +684,36 @@ def contactReactions(elems, moved, origins=None):
     return outputs, has_moved
 
 
-def evalTile(tile, with_age=False, drift=False, movement=True, flame_tips=False, flame_rise=False, explosion_scatter=False, slow_reactions=True, slow_sinking=True, solid_flutter=False):
+def evalTile(tile, with_age=False, drift=False, movement=True, flame_tips=False, flame_rise=False, explosion_growth=False, slow_reactions=True, slow_sinking=True, solid_flutter=False, ignition=True, hot_air_lift=False):
     original = decodeTile(tile)
 
     origins = list(range(len(original)))
     current = original.copy()
     moved = [False] * len(original)
 
-    current, moved = contactReactions(current, moved, origins)
+    current, moved = contactReactions(current, moved, origins, ignition)
+
+    if explosion_growth:
+        # Explosions that touch move into open space; a lone one only grows.
+        if current.count(Elem.EXPLOSION) > 1:
+            current, moved = explosionScatter(current, moved, origins)
+        current, moved = explosionGrow(current, moved, origins)
 
     if drift:
         current, moved = horizontalFlow(current, moved, origins)
 
+    if hot_air_lift:
+        current, moved = hotAirLift(current, moved, origins)
+
     if movement:
         current, moved = applyGravity(current, origins, moved, slow_sinking)
-        current, moved = diagonalFlow(current, moved, origins)
+        current, moved = diagonalFlow(current, moved, origins, slow_sinking)
         current, moved = liquidSpread(current, moved, origins)
     elif slow_sinking:
         current, moved = slowSink(current, moved, origins)
 
     if solid_flutter:
         current, moved = solidFlutter(current, moved, origins)
-
-    if explosion_scatter:
-        current, moved = explosionScatter(
-            current, moved, origins
-        )
 
     if flame_rise:
         current, moved = fireRise(current, moved, origins)
@@ -662,12 +735,13 @@ def evalTile(tile, with_age=False, drift=False, movement=True, flame_tips=False,
                 continue
 
             # Skip the entire reaction, preserving both cells and ages.
+            pair = frozenset((g_original[i], g_original[j]))
             if (
-                not slow_reactions
-                and frozenset((g_original[i], g_original[j])) in SLOW_REACTION_PAIRS
+                (not slow_reactions and pair in SLOW_REACTION_PAIRS)
+                or (not ignition and pair in IGNITION_PAIRS)
             ):
                 continue
-            
+
             result_i = react(g_original[i], g_original[j])
             result_j = react(g_original[j], g_original[i])
 
@@ -947,9 +1021,10 @@ def generateProbabilityLUT(with_age=False):
             movement=True,
             flame_tips=False,
             flame_rise=False,
-            explosion_scatter=False,
+            explosion_growth=False,
             slow_reactions=False,
             slow_sinking=False,
+            hot_air_lift=True,
         )
 
         alternative = evalTile(
@@ -959,10 +1034,11 @@ def generateProbabilityLUT(with_age=False):
             drift=True,
             flame_tips=True,
             flame_rise=True,
-            explosion_scatter=True,
+            explosion_growth=with_age,  # Without AGE a blast would never end.
             slow_reactions=True,
             slow_sinking=True,
             solid_flutter=True,
+            ignition=False,
         )
 
         if with_age:
@@ -971,13 +1047,19 @@ def generateProbabilityLUT(with_age=False):
 
         elems = decodeTile(tile)
         present = set(elems)
-        sinking = {(elems[0], elems[2]), (elems[1], elems[3])}
+        columns = {(elems[0], elems[2]), (elems[1], elems[3])}
 
-        if (
+        if Elem.EXPLOSION in present:
+            code = 0b10  # 25% alternative.
+        elif (
             any(pair <= present for pair in SLOW_REACTION_PAIRS)
-            or sinking & SLOW_SINKING_PAIRS
+            or (Elem.EARTH, Elem.SAND) in columns
         ):
             code = 0b00  # 1.6% alternative.
+        elif any(pair <= present for pair in IGNITION_PAIRS):
+            code = 0b01  # 6.25% alternative.
+        elif {Elem.SAND, Elem.HOTAIR} <= present:
+            code = 0b10  # 25% alternative.
         elif present & {Elem.FIRE, Elem.SAND, Elem.EARTH}:
             code = 0b01  # 6.25% alternative.
         else:

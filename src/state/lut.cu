@@ -483,12 +483,12 @@ struct LifecycleRule {
     std::uint8_t element, next, lifetime, probability;
 };
 constexpr LifecycleRule LIFECYCLE_RULES[] = {
-    {3 /* LAVA */,      2 /* EARTH */, 15, 1},
+    {3 /* LAVA */,      2 /* EARTH */, 15, 0},
     {5 /* STEAM */,     1 /* WATER */,  8, 1},
     {6 /* FIRE */,      9 /* HOTAIR */, 4, 2},
     {8 /* ICE */,       1 /* WATER */, 15, 1},
     {9 /* HOTAIR */,    0 /* AIR */,    8, 1},
-    {10 /* EXPLOSION */, 6 /* FIRE */,  2, 2},
+    {10 /* EXPLOSION */, 6 /* FIRE */,  2, 1}, // Faster beat: EXPLOSION_TICK_PERIOD.
 };
 
 // Entry byte: lifetime << 4 | next.

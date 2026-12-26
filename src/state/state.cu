@@ -44,6 +44,9 @@ __global__ static void gatherActiveTiles(DeviceWorldView buffers, uint32_t tile_
 #define MEEP_AGE_PARAM , uint32_t age_step, uint32_t age_epoch
 #define MEEP_AGE_ARG , age_step, age_epoch
 
+// Which cells age this tick.
+enum AgeStep : uint32_t { AGE_NONE, AGE_ALL, AGE_EXPLOSIONS };
+
 // Each tile gets a different key for this aging event.
 #define MEEP_AGE_TILE_ARG \
     , age_step, (age_epoch ^ lifecycleHash(tile_id))
@@ -738,12 +741,15 @@ void WorldState::updateWorld(std::size_t tick, LUT& lut) {
         1 + (tile_count - 1) / THREADS_PER_BLOCK;
 
 #if MEEP_FEATURE_AGE
+#if MEEP_FEATURE_PROBABILITY
+    const uint32_t age_step =
+        tick % AGE_TICK_PERIOD == 0 ? AGE_ALL :
+        tick % EXPLOSION_TICK_PERIOD == 0 ? AGE_EXPLOSIONS : AGE_NONE;
+    const uint32_t age_epoch =
+        static_cast<uint32_t>(tick / EXPLOSION_TICK_PERIOD);
+#else
     const uint32_t age_step =
         (tick % AGE_TICK_PERIOD) == 0;
-
-#if MEEP_FEATURE_PROBABILITY
-    const uint32_t age_epoch =
-        static_cast<uint32_t>(tick / AGE_TICK_PERIOD);
 #endif
 #endif
 
@@ -875,7 +881,11 @@ __device__ __forceinline__ static CubeTile advanceTile(DeviceLUTView lut, CubeTi
     /// Increment ages and attempt lifecycle transitions only on aging events.
     if (age_step) {
         #if MEEP_FEATURE_PROBABILITY
-            tile = ageTile(tile, true, age_epoch);
+            const CubeTile aged = ageTile(tile, true, age_epoch);
+            #pragma unroll
+            for (unsigned c = 0; c < 8; ++c)
+                if (age_step == AGE_ALL || tile.cells[c].elem == Element::EXPLOSION)
+                    tile.cells[c] = aged.cells[c];
         #else
             tile = ageTile(tile, true);
         #endif
@@ -1049,9 +1059,24 @@ __global__ static void updateTile(DeviceWorldView buffers, DeviceLUTView lut,
 }
 #endif // buffer model
 
+#if MEEP_FEATURE_AGE && MEEP_FEATURE_PROBABILITY
+// Whether the tile holds an explosion too old to grow.
+__device__ __forceinline__ static bool explosionFading(const CubeTile& tile) {
+    bool fading = false;
+    #pragma unroll
+    for (unsigned c = 0; c < 8; ++c)
+        fading |= tile.cells[c].elem == Element::EXPLOSION && tile.cells[c].state >= EXPLOSION_GROWTH_AGE;
+    return fading;
+}
+#endif
+
 __device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uint32_t orientation MEEP_PROB_PARAM) {
 
     CubeTile next_tile = tile;
+#if MEEP_FEATURE_AGE && MEEP_FEATURE_PROBABILITY
+    // Without an age limit on growth, a blast would never end.
+    const bool fading = explosionFading(tile);
+#endif
 
     #pragma unroll
     for (unsigned face = 0; face < 2; ++face) {
@@ -1076,10 +1101,13 @@ __device__ static CubeTile stateTransition(DeviceLUTView lut, CubeTile tile, uin
 
 #if MEEP_FEATURE_PROBABILITY
         // Separate random choices for the two faces.
-        const unsigned roll = probabilityHash(
+        unsigned roll = probabilityHash(
             probability_key ^
             (face == 0 ? 0xD1B54A35u : 0x94D049BBu)
         ) & (PROBABILITY_SCALE - 1u);
+#if MEEP_FEATURE_AGE
+        if (fading) roll = PROBABILITY_SCALE - 1u; // Always the normal outcome.
+#endif
 
         const AgeLUTEntry selected =
             lut.lookupProbability(input, roll);
