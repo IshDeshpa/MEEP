@@ -1,5 +1,6 @@
 #include "lut.hpp"
 #include "state.hpp"
+#include "lifecycle.hpp"
 #include "extra/check.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -473,23 +474,6 @@ void unpackFace(FaceETile face, CubeTile& tile, unsigned tl, unsigned tr,
 }
 
 #if MEEP_FEATURE_AGE
-
-// Cell lifecycles: the single source, edit freely (lifetime 1-15, rebuild).
-// Unlisted elements never change; AIR must not get a lifecycle.
-// ALWAYS_TRANSITION preserves deterministic transitions.
-
-inline constexpr std::uint8_t ALWAYS_TRANSITION = 4;
-struct LifecycleRule {
-    std::uint8_t element, next, lifetime, probability;
-};
-constexpr LifecycleRule LIFECYCLE_RULES[] = {
-    {3 /* LAVA */,      2 /* EARTH */, 15, 0},
-    {5 /* STEAM */,     1 /* WATER */,  8, 1},
-    {6 /* FIRE */,      9 /* HOTAIR */, 4, 2},
-    {8 /* ICE */,       1 /* WATER */, 15, 1},
-    {9 /* HOTAIR */,    0 /* AIR */,    8, 1},
-    {10 /* EXPLOSION */, 6 /* FIRE */,  2, 1}, // Faster beat: EXPLOSION_TICK_PERIOD.
-};
 
 // Entry byte: lifetime << 4 | next.
 static constexpr std::uint8_t lifecycleByte(unsigned element) {

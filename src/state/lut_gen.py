@@ -154,7 +154,7 @@ ELEMENT_ID_BITS = 4
 FACE_ELEMENT_BITS = CELLS_PER_FACE * ELEMENT_ID_BITS
 FACE_ELEMENT_MASK = (1 << FACE_ELEMENT_BITS) - 1
 
-# Cell lifecycles (lifetimes) live only in LIFECYCLE_RULES in state/lut.cu.
+# Cell lifecycles (lifetimes) live only in LIFECYCLE_RULES in state/lifecycle.hpp.
 
 # -----------
 # probability 

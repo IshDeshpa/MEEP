@@ -8,9 +8,10 @@
 // cudaEvent elapsed time on world_tick_stream around the kernel launches.
 //
 // Usage: tick_bench --world FILE [--lut FILE] [--ticks N] [--label S]
-//                   [--per-tick CSV] [--profile-ticks START:COUNT]
+//                   [--per-tick CSV] [--profile-ticks START:COUNT] [--dump FILE]
 // --profile-ticks wraps those ticks in cudaProfilerStart/Stop so
 // `ncu --profile-from-start off` captures only steady-state launches.
+// --dump writes the final padded world, to compare with webgpu/tick_bench.
 
 #include "state/state.hpp"
 #include "state/lut.hpp"
@@ -71,7 +72,7 @@ double mean(const std::vector<double>& v) {
 
 int main(int argc, char* argv[]) {
     try {
-        std::string world_path, lut_path = DEFAULT_LUT_PATH, label = "run", per_tick_path;
+        std::string world_path, lut_path = DEFAULT_LUT_PATH, label = "run", per_tick_path, dump_path;
         std::size_t ticks = 300, profile_start = 0, profile_count = 0;
         for (int i = 1; i < argc; ++i) {
             const std::string_view opt = argv[i];
@@ -84,6 +85,7 @@ int main(int argc, char* argv[]) {
             else if (opt == "--ticks") ticks = std::stoul(value());
             else if (opt == "--label") label = value();
             else if (opt == "--per-tick") per_tick_path = value();
+            else if (opt == "--dump") dump_path = value();
             else if (opt == "--profile-ticks") {
                 const std::string v = value();
                 const auto colon = v.find(':');
@@ -157,6 +159,13 @@ int main(int argc, char* argv[]) {
                     world.n, world.m, world.k, world.n * world.m * world.k, ticks,
                     host_mean, host_p50, host_p99, host_max, gpu_mean, tps,
                     (host_p99 <= 1000.0 / 30.0) ? "yes" : "no", last_active, total_s);
+
+        if (!dump_path.empty()) {
+            std::vector<Cell> cells;
+            world.downloadWorld(cells);
+            std::ofstream(dump_path, std::ios::binary)
+                .write(reinterpret_cast<const char*>(cells.data()), cells.size());
+        }
 
         if (!per_tick_path.empty()) {
             std::ofstream out(per_tick_path);
