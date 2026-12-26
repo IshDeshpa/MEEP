@@ -30,6 +30,9 @@ inline constexpr TickRate SIXTY_TPS = 60.0F;
 inline constexpr TickRate UNLIMITED = 0.0F;
 } // namespace TickRates
 
+// Sleeps until deadline, accurate to about a millisecond on every platform.
+void sleepUntil(Clock::time_point deadline);
+
 class TickSource {
 public:
   explicit TickSource(TickRate ticks_per_second) : ticks_per_second(ticks_per_second) {}
@@ -46,12 +49,15 @@ public:
       const auto period = duration_cast<Clock::duration>(
           duration<float>(1.0F / rate));
     
-      Clock::time_point now = Clock::now();
-      if(now < start + period) std::this_thread::sleep_until(start + period);
+      // Pace against a running schedule, not this tick's start, so that small
+      // delays even out. Time lost beyond MAX_CATCH_UP is dropped.
+      const Clock::time_point now = Clock::now();
+      next_tick = std::max(next_tick + period, now - duration_cast<Clock::duration>(MAX_CATCH_UP));
+      if(now < next_tick) sleepUntil(next_tick);
 #ifdef MEEP_DEBUG
       else {
         // printf("%s tick overrun: %0.2f\n", this->name.c_str(),
-        //           std::chrono::duration<double>(now - (start + period)).count());
+        //           std::chrono::duration<double>(now - next_tick).count());
       }
 #endif
     }
@@ -97,7 +103,10 @@ public:
   std::string name{"anonymous"};
 
 private:
+  static constexpr milliseconds MAX_CATCH_UP{50};
+
   std::atomic<TickRate> ticks_per_second{TickRates::SIXTY_TPS};
+  Clock::time_point next_tick{}; // Ticking thread only.
 
   std::mutex history_mutex;
   std::size_t history_count = 0;
