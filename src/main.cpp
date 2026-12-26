@@ -17,6 +17,7 @@ using Camera = CameraGL;
 #include <charconv>
 #include <cmath>
 #include <exception>
+#include <functional>
 #include <future>
 #include <glm/geometric.hpp>
 #include <iostream>
@@ -30,7 +31,7 @@ TickSource world_tick{WORLD_TICK_RATE, "world"};
 TickSource render_tick{RENDER_TICK_RATE, "render"};
 TickSource input_tick{INPUT_TICK_RATE, "input"};
 #ifdef MEEP_ENABLE_GL_INTEROP
-std::atomic<int> world_tick_speed{static_cast<int>(std::clamp(WORLD_TICK_RATE, 0.0f, 100.0f))};
+std::atomic<int> world_tick_speed{static_cast<int>(std::clamp(WORLD_TICK_RATE, 0.0f, static_cast<float>(MAX_WORLD_TICK_RATE)))};
 #endif
 
 std::unique_ptr<WorldState> world;
@@ -65,49 +66,33 @@ static void placementUpdate(GameWindow& window, Camera& camera, bool place) {
 }
 #endif
 
-void inputUpdate(GameWindow& window, Camera& camera, double mouse_sensitivity){
-  std::bitset<256> keys = window.pressedKeys();
+// Turns and moves the camera by the input since the last call. The distance depends
+// on the elapsed time, so speed is the same at any call rate.
+static void moveCamera(GameWindow& window, Camera& camera, double mouse_sensitivity,
+                       double seconds) {
+  const std::bitset<256> keys = window.pressedKeys();
   const auto [dx, dy] = window.consumeMouseMove();
-  std::pair<bool, bool> left_right = window.consumeMouseClicks(); 
-  [[maybe_unused]] bool &left = left_right.first; 
-  [[maybe_unused]] bool &right = left_right.second;
-
-  // move look
   camera.rotateLookDir(dx, dy, mouse_sensitivity);
-  
-  // move pos
-  if(window.isPressed('w', keys)){
-    camera.moveForward(PLAYER_SPEED);
-  }
 
-  if(window.isPressed('a', keys)){
-    camera.moveRight(PLAYER_SPEED);
-  }
-
-  if(window.isPressed('s', keys)){
-    camera.moveForward(-PLAYER_SPEED);
-  }
-
-  if(window.isPressed('d', keys)){
-    camera.moveRight(-PLAYER_SPEED);
-  }
+  const double distance = PLAYER_SPEED * seconds;
+  const int forward = window.isPressed('w', keys) - window.isPressed('s', keys);
+  const int left = window.isPressed('a', keys) - window.isPressed('d', keys);
+  // Diagonals cover the same distance as straight lines.
+  const double step = forward && left ? distance / std::sqrt(2.0) : distance;
+  camera.moveForward(forward * step);
+  camera.moveRight(left * step); // Positive is left.
 
   const bool ctrl_down = keys.test(18) || keys.test(19);
 
   if (ctrl_down || window.isPressed(' ', keys, true)) {
     // Ctrl or Shift+Space goes down.
-    camera.moveUp(-PLAYER_SPEED);
+    camera.moveUp(-distance);
   } else if (window.isPressed(' ', keys)) {
-    camera.moveUp(PLAYER_SPEED);
+    camera.moveUp(distance);
   }
-
-#ifdef MEEP_ENABLE_GL_INTEROP
-  placementUpdate(window, camera, left);
-#endif
 }
 
-void inputTick(std::stop_token stop_token, GameWindow& window, Camera& camera,
-               double mouse_sensitivity) {
+void inputTick(std::stop_token stop_token, const std::function<void()>& update) {
   while (!stop_token.stop_requested()) {
     const time_point start = Clock::now();
 
@@ -116,7 +101,7 @@ void inputTick(std::stop_token stop_token, GameWindow& window, Camera& camera,
       continue;
     }
 
-    inputUpdate(window, camera, mouse_sensitivity);
+    update();
     input_tick.incAndWait(start);
   }
 }
@@ -264,8 +249,10 @@ int main(int argc, char* argv[]){
     window.setMouseMode(raw_mouse_motion, center_mouse);
 #endif
 #ifdef MEEP_ENABLE_GL_INTEROP
-    window.initSlider(world_tick_speed, 0, 100, "Ticks per second");
+    window.initStepSlider(world_tick_speed, MAX_WORLD_TICK_RATE, 10, "Ticks per second");
     window.initSlider(RENDER_DISTANCE, 1u, 500u, "Render distance");
+    // Not atomic: the render thread both draws the sliders and moves the camera.
+    window.initSlider(mouse_sensitivity, 0.0005, 0.02, "Mouse sensitivity", "%.4f");
 #endif
 #ifndef MEEP_ENABLE_GL_INTEROP
     Renderer& renderer = Renderer::instance();
@@ -296,6 +283,14 @@ int main(int argc, char* argv[]){
     //    which cells are in which tile depends on phase, which is tick_counter & b'0010 (phase changes every 2 ticks)
     //    which 2 of 4 faces are computed depends on tick_counter & b'0001 (x faces then z faces then repeat)
 
+    auto move_camera = [&, last = Clock::now()]() mutable {
+      const auto now = Clock::now();
+      const double seconds = std::chrono::duration<double>(now - last).count();
+      last = now;
+      // The cap keeps a long stall from turning into a big jump.
+      moveCamera(window, camera, mouse_sensitivity, std::min(seconds, 0.1));
+    };
+
     std::jthread t1{worldTick};
 #ifdef MEEP_ENABLE_GL_INTEROP
     std::promise<void> render_ready;
@@ -309,7 +304,8 @@ int main(int argc, char* argv[]){
         RendererGL &renderer = RendererGL::instance();
         render_ready.set_value();
         ready = true;
-        renderTick(stop_token, window, renderer, *world, world_mutex, render_tick);
+        renderTick(stop_token, window, renderer, *world, world_mutex, render_tick,
+                   move_camera);
       } catch (...) {
         if (!ready) render_ready.set_exception(std::current_exception());
         else {
@@ -331,7 +327,14 @@ int main(int argc, char* argv[]){
     }};
 #endif
     std::jthread t3{[&](std::stop_token stop_token) {
-      inputTick(stop_token, window, camera, mouse_sensitivity);
+#ifdef MEEP_ENABLE_GL_INTEROP
+      // The render thread moves the camera, once per frame.
+      inputTick(stop_token, [&] {
+        placementUpdate(window, camera, window.consumeMouseClicks().first);
+      });
+#else
+      inputTick(stop_token, move_camera);
+#endif
     }};
 
     // diagnostic thread; put whatever prints in here

@@ -16,9 +16,10 @@ constexpr int SCREEN_WIDTH = 1920;
 constexpr int SCREEN_HEIGHT = 1080;
 
 constexpr float WORLD_TICK_RATE = 0.0F;
+constexpr int MAX_WORLD_TICK_RATE = 500; // Slider limit.
 constexpr float RENDER_TICK_RATE = 1000000.0F;
 constexpr float INPUT_TICK_RATE = 30.0F;
-constexpr double PLAYER_SPEED = 1.0;
+constexpr double PLAYER_SPEED = 22.0; // Blocks per second.
 
 #if defined(MEEP_FEATURE_AGE) && MEEP_FEATURE_AGE
 // Every cell ages by one on ticks where tick % AGE_TICK_PERIOD == 0.

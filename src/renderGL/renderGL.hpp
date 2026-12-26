@@ -6,6 +6,7 @@
 #include "renderGL/sort.hpp"
 #include "state/state.hpp"
 #include "state/visual.hpp"
+#include <functional>
 #include <glm/ext/matrix_float4x4.hpp>
 #include <glm/ext/vector_float3.hpp>
 #include <memory>
@@ -29,7 +30,8 @@ struct RenderMeshGL{
 // Call on the thread that owns the current OpenGL context.
 void renderTick(std::stop_token stop_token, GameWindow &window,
                 RendererGL &renderer, WorldState &world,
-                std::mutex &world_mutex, TickSource &render_tick);
+                std::mutex &world_mutex, TickSource &render_tick,
+                const std::function<void()> &move_camera);
 
 struct CellInstance {
   // integer coords
@@ -67,7 +69,10 @@ struct LightSource {
 
 class RendererGL{
 public:
-  void render(WorldState &w, std::mutex &world_mutex);
+  // move_camera, if given, runs as late as possible before the view is fixed, so
+  // each frame shows the newest input.
+  void render(WorldState &w, std::mutex &world_mutex,
+              const std::function<void()> &move_camera = {});
   void packFrame(int width, int height);
   bool isGLContextCurrent() const;
   // Cells within render_distance of player_pos (x/z); floor not included.

@@ -90,11 +90,12 @@ public:
       T &value,
       T min,
       T max,
-      std::string label = "Value") {
+      std::string label = "Value",
+      const char *format = nullptr) {
 
-    addSlider([&value, min, max, label = std::move(label)] {
+    addSlider([&value, min, max, label = std::move(label), format] {
       ImGui::SliderScalar(
-          label.c_str(), sliderType<T>(), &value, &min, &max);
+          label.c_str(), sliderType<T>(), &value, &min, &max, format);
     });
   }
 
@@ -113,6 +114,26 @@ public:
       if (ImGui::SliderScalar(
               label.c_str(), sliderType<T>(), &current, &min, &max)) {
         value.store(current);
+      }
+    });
+  }
+
+  // Multiples of step from 0 to max.
+  void initStepSlider(
+      std::atomic<int> &value,
+      int max,
+      int step,
+      std::string label) {
+
+    addSlider([&value, max, step, label = std::move(label)] {
+      // Slide over the step number, but show the value.
+      int index = value.load() / step;
+      const std::string shown = std::to_string(value.load());
+
+      if (ImGui::SliderInt(
+              label.c_str(), &index, 0, max / step,
+              shown.c_str(), ImGuiSliderFlags_NoInput)) {
+        value.store(index * step);
       }
     });
   }
@@ -219,8 +240,8 @@ private:
 
   std::atomic<float> ui_left{10};
   std::atomic<float> ui_top{45};
-  std::atomic<float> ui_right{310};
-  std::atomic<float> ui_bottom{145};
+  std::atomic<float> ui_right{350};
+  std::atomic<float> ui_bottom{165};
 
   std::mutex sliders_mutex;
   std::vector<std::function<void()>> sliders;

@@ -626,7 +626,7 @@ void GameWindow::drawSliders(double render_tps) {
       ImVec2(10, 45), ImGuiCond_FirstUseEver);
 
   ImGui::SetNextWindowSize(
-      ImVec2(300, 100), ImGuiCond_FirstUseEver);
+      ImVec2(340, 120), ImGuiCond_FirstUseEver);
 
   ImGui::Begin("Settings");
 
@@ -641,9 +641,11 @@ void GameWindow::drawSliders(double render_tps) {
   {
     std::lock_guard lock(sliders_mutex);
 
+    ImGui::PushItemWidth(-130.0F); // Room for the labels.
     for (auto &slider : sliders) {
       slider();
     }
+    ImGui::PopItemWidth();
   }
 
   ImGui::End();

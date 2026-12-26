@@ -77,7 +77,8 @@ void renderTick(
     RendererGL &renderer,
     WorldState &world,
     std::mutex &world_mutex,
-    TickSource &render_tick) {
+    TickSource &render_tick,
+    const std::function<void()> &move_camera) {
   if (!window.isGLContextCurrent())
     throw std::runtime_error(
         "renderTick requires a current OpenGL context");
@@ -96,7 +97,7 @@ void renderTick(
 
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    renderer.render(world, world_mutex);
+    renderer.render(world, world_mutex, move_camera);
     window.present(renderer, render_tick.averageTPS(120));
     render_tick.incAndWait(start);
   }
@@ -108,7 +109,8 @@ bool RendererGL::isGLContextCurrent() const {
 
 void RendererGL::render(
     WorldState &ws,
-    std::mutex &world_mutex) {
+    std::mutex &world_mutex,
+    const std::function<void()> &move_camera) {
   DeviceBufferPtr<CellInstance> visible_instances;
 
   // Snapshot once so cell visibility and the floor agree.
@@ -125,6 +127,9 @@ void RendererGL::render(
     // Finish world reads before allowing updates or buffer swaps.
     CUDA_CHECK(cudaStreamSynchronize(render_stream));
   }
+
+  if (move_camera)
+    move_camera();
 
   glm::mat4 view = glm::mat4(CameraGL::instance().getV());
 
