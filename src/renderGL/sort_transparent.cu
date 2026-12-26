@@ -24,29 +24,27 @@ __global__ void generateKeys(const CellInstance *instances, unsigned count,
 }
 }
 
-void meep::transparent_sort::sort(const DeviceBuffer<CellInstance> &instances, CellInstance *out,
-                                  glm::mat4 view, meep::sort::Scratch &scratch,
+void meep::transparent_sort::sort(const CellInstance *instances, CellInstance *out,
+                                  unsigned count, glm::mat4 view, meep::sort::Scratch &scratch,
                                   cudaStream_t stream, Selector selector) {
-  const unsigned count = static_cast<unsigned>(instances.size());
   if (!count) return;
 
   // Cells are centered on integer coordinates.
   const glm::vec3 camera(glm::inverse(view)[3]);
   const Coord camera_cell(glm::floor(camera + 0.5f));
 
-  meep::sort::reserve(scratch.keys, count, stream);
+  scratch.keys.reserve(count, stream);
   const unsigned threads = 256;
   const unsigned blocks = (count - 1) / threads + 1;
-  generateKeys<<<blocks, threads, 0, stream>>>(instances.data(), count, scratch.keys.data(), camera_cell);
+  generateKeys<<<blocks, threads, 0, stream>>>(instances, count, scratch.keys.data(), camera_cell);
   CUDA_CHECK(cudaGetLastError());
 
-  meep::sort::sort(scratch.keys.data(), instances.data(), out, count, scratch, stream, selector);
+  meep::sort::sort(scratch.keys.data(), instances, out, count, scratch, stream, selector);
 }
 
-void RendererGL::sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_instances, glm::mat4 view){
-  const std::size_t count = transparent_instances->size();
+void RendererGL::sortTransparentCells(glm::mat4 view){
   transparent_instances_sorted->setSize(0);
-  if (count == 0) return;
+  if (transparent_ct == 0) return;
 #if defined(MEEP_FEATURE_CPU_SORT)
   constexpr auto selector = meep::transparent_sort::Selector::CPU;
 #else
@@ -54,11 +52,11 @@ void RendererGL::sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_
 #endif
 
   transparent_instances_sorted->map();
-  transparent_instances_sorted->grow(count);
-  transparent_instances_sorted->setSize(count);
+  transparent_instances_sorted->grow(transparent_ct);
+  transparent_instances_sorted->setSize(transparent_ct);
 
-  meep::transparent_sort::sort(*transparent_instances, transparent_instances_sorted->data(),
-                               view, sort_scratch, render_stream, selector);
+  meep::transparent_sort::sort(transparent_instances.data(), transparent_instances_sorted->data(),
+                               transparent_ct, view, sort_scratch, render_stream, selector);
 
   transparent_instances_sorted->unmap();
 }

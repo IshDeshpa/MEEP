@@ -1,176 +1,151 @@
-#include "renderGL/scan.hpp"
+#include "renderGL/build_visible.hpp"
 #include "extra/check.hpp"
-#include "renderGL/renderGL.hpp"
-#include "renderGL/camera.hpp"
 #include "renderGL/cube.hpp"
+#include "renderGL/renderGL.hpp"
 #include "state/state.hpp"
-#include "extra/device_resources.hpp"
 #include "state/visual.hpp"
-#include "config.hpp"
 
-#include <cuda_runtime_api.h>
-#include <atomic>
 #include <cstdint>
-#include <cmath>
-#include <limits>
-#include <memory>
-#include <stdexcept>
 
-__global__ void getFaceMasksAndVisibilityFlags(
+__global__ void appendVisibleCells(
     DeviceWorldView dwv,
-    uint8_t *face_masks,
-    uint8_t *flags,
     float player_x,
     float player_z,
-    unsigned render_distance);
+    float render_distance,
+    meep::visible::InstanceList opaque,
+    meep::visible::InstanceList transparent,
+    meep::visible::Counts *counts);
 
-__global__ void fillInstances(
-    DeviceWorldView dwv,
-    const uint8_t *face_masks,
-    const uint32_t *offsets,
-    CellInstance *visible_instances,
-    unsigned world_sz);
-
-DeviceBufferPtr<CellInstance>
-RendererGL::buildVisibleCells(
+void RendererGL::buildVisibleCells(
     WorldState &ws,
+    std::mutex &world_mutex,
     glm::dvec3 player_pos,
     unsigned render_distance) {
-  // 1. Generate face masks and visibility flags.
-  // 2. Prefix sum to determine instance offsets.
-  // 3. Build visible instances. The floor is drawn separately (drawFloor).
+  // 1. Map the OpenGL buffer, which can wait for the previous frame.
+  // 2. List the visible cells. Only this step needs the world.
+  // 3. If they did not fit, grow the lists and repeat.
 
-  DeviceWorldView snapshot = ws.device_view;
-  const std::size_t world_size = snapshot.size();
+  opaque_instances->setSize(0);
+  opaque_instances->map();
 
-  if (world_size == 0)
-    return nullptr;
+  while (true) {
+    meep::visible::Counts counts;
+    {
+      std::lock_guard lock(world_mutex);
+      counts = meep::visible::build(
+          ws.device_view,
+          player_pos,
+          render_distance,
+          {opaque_instances->data(), static_cast<unsigned>(opaque_instances->capacity())},
+          {transparent_instances.data(), static_cast<unsigned>(transparent_instances.size())},
+          visible_counts,
+          render_stream);
+    }
 
-  constexpr unsigned threads_per_block = 256;
+    if (counts.opaque <= opaque_instances->capacity() &&
+        counts.transparent <= transparent_instances.size()) {
+      opaque_instances->setSize(counts.opaque);
+      transparent_ct = counts.transparent;
+      break;
+    }
 
-  if (world_size >
-      std::numeric_limits<unsigned>::max() -
-          (threads_per_block - 1u)) {
-    throw std::length_error(
-        "renderGL world size exceeds unsigned kernel indexing capacity");
+    opaque_instances->grow(counts.opaque);
+    transparent_instances.reserve(counts.transparent, render_stream);
   }
 
-  const unsigned blocks = static_cast<unsigned>(
-      (world_size + threads_per_block - 1u) /
-      threads_per_block);
+  opaque_instances->unmap();
+}
+
+meep::visible::Counts meep::visible::build(
+    DeviceWorldView dwv,
+    glm::dvec3 player_pos,
+    unsigned render_distance,
+    InstanceList opaque,
+    InstanceList transparent,
+    DeviceBuffer<Counts> &counts,
+    cudaStream_t stream) {
+  const unsigned tile_ct = dwv.tileCount(dwv.livePhase());
+  const unsigned threads_per_block = 256;
+  const unsigned blocks = (tile_ct + threads_per_block - 1) / threads_per_block;
+
+  CUDA_CHECK(cudaMemsetAsync(counts.data(), 0, sizeof(Counts), stream));
 
   // GPU visibility calculations use floats.
-  const float player_x = static_cast<float>(player_pos.x);
-  const float player_z = static_cast<float>(player_pos.z);
+  appendVisibleCells<<<blocks, threads_per_block, 0, stream>>>(
+      dwv,
+      static_cast<float>(player_pos.x),
+      static_cast<float>(player_pos.z),
+      static_cast<float>(render_distance),
+      opaque,
+      transparent,
+      counts.data());
+  CUDA_CHECK(cudaGetLastError());
 
-  // (1) Face masks and visibility flags.
-  DeviceBuffer<uint8_t> face_masks(world_size);
-  DeviceBuffer<uint8_t> visibility_flags(world_size);
-
-  getFaceMasksAndVisibilityFlags<<<
-      blocks, threads_per_block, 0, render_stream>>>(
-          snapshot,
-          face_masks.data(),
-          visibility_flags.data(),
-          player_x,
-          player_z,
-          render_distance);
-
-  KERNEL_CHECK_STREAM(render_stream);
-
-  // (2) Prefix sum.
-  DeviceBuffer<uint32_t> offsets(world_size);
-
-  const unsigned visible_ct = meep::scan::selected(
-      visibility_flags,
-      offsets,
-      world_size,
-      render_stream);
-
-  KERNEL_CHECK_STREAM(render_stream);
-
-  // (3) Visible cells.
-  // Nothing visible: the caller draws only the floor.
-  if (visible_ct == 0)
-    return nullptr;
-
-  auto visible_instances =
-      std::make_unique<DeviceBuffer<CellInstance>>(
-          visible_ct);
-
-  fillInstances<<<
-      blocks, threads_per_block, 0, render_stream>>>(
-          snapshot,
-          face_masks.data(),
-          offsets.data(),
-          visible_instances->data(),
-          static_cast<unsigned>(world_size));
-
-  KERNEL_CHECK_STREAM(render_stream);
-
-  return visible_instances;
+  Counts found;
+  CUDA_CHECK(cudaMemcpyAsync(&found, counts.data(), sizeof(Counts), cudaMemcpyDeviceToHost, stream));
+  CUDA_CHECK(cudaStreamSynchronize(stream));
+  return found;
 }
 
-__global__ void getFaceMasksAndVisibilityFlags(
+__device__ static Coord cellCoord(Coord tile_origin, unsigned c) {
+  return tile_origin + Coord((c >> 2) & 1, (c >> 1) & 1, c & 1);
+}
+
+// One thread per tile, so that empty space costs one 8-byte read per 8 cells.
+__global__ void appendVisibleCells(
     DeviceWorldView dwv,
-    uint8_t *face_masks,
-    uint8_t *flags,
     float player_x,
     float player_z,
-    unsigned render_distance) {
+    float render_distance,
+    meep::visible::InstanceList opaque,
+    meep::visible::InstanceList transparent,
+    meep::visible::Counts *counts) {
+  const unsigned phase = dwv.livePhase();
+  const unsigned tile_id = blockIdx.x * blockDim.x + threadIdx.x;
+  if (tile_id >= dwv.tileCount(phase)) return;
 
-  const unsigned ind =
-      blockIdx.x * blockDim.x + threadIdx.x;
+  const CubeTile tile = dwv.readTile(phase, tile_id);
+  if (tile.isAir()) return;
 
-  if (ind >= dwv.size())
-    return;
+  const Coord origin = dwv.tileOrigin(phase, tile_id);
 
-  const Coord coords = dwv.coord(ind);
+  uint8_t face_masks[8];
+  unsigned opaque_ct = 0;
+  unsigned transparent_ct = 0;
 
-  const float dx =
-      static_cast<float>(coords.x) - player_x;
+  for (unsigned c = 0; c < 8; ++c) {
+    const Coord coords = cellCoord(origin, c);
+    const Cell cell = tile.cells[c];
+    const uint8_t alpha = ELEMENT_COLOR_LUT[cell.elem].a;
+    face_masks[c] = 0;
 
-  const float dz =
-      static_cast<float>(coords.z) - player_z;
+    if (alpha == 0 || !dwv.isVisible(coords) ||
+        fabsf(coords.x - player_x) > render_distance ||
+        fabsf(coords.z - player_z) > render_distance)
+      continue;
 
-  const float radius =
-      static_cast<float>(render_distance);
+    face_masks[c] = getFaceMask(dwv, coords, cell);
+    if (face_masks[c] == 0) continue;
 
-  uint8_t mask = 0;
-
-  if (dx >= -radius && dx <= radius &&
-      dz >= -radius && dz <= radius) {
-    const Cell cell = dwv.readCell(coords);
-    mask = getFaceMask(dwv, coords, cell);
+    if (alpha == 255) ++opaque_ct;
+    else ++transparent_ct;
   }
 
-  face_masks[ind] = mask;
-  flags[ind] = static_cast<uint8_t>(mask != 0);
-}
+  unsigned opaque_ind = opaque_ct ? atomicAdd(&counts->opaque, opaque_ct) : 0;
+  unsigned transparent_ind = transparent_ct ? atomicAdd(&counts->transparent, transparent_ct) : 0;
 
-__global__ void fillInstances(
-    DeviceWorldView dwv,
-    const uint8_t *face_masks,
-    const uint32_t *offsets,
-    CellInstance *visible_instances,
-    unsigned world_sz) {
+  for (unsigned c = 0; c < 8; ++c) {
+    if (face_masks[c] == 0) continue;
 
-  const unsigned ind =
-      blockIdx.x * blockDim.x + threadIdx.x;
+    const Color color = ELEMENT_COLOR_LUT[tile.cells[c].elem];
+    const meep::visible::InstanceList &list = color.a == 255 ? opaque : transparent;
+    const unsigned ind = color.a == 255 ? opaque_ind++ : transparent_ind++;
 
-  if (ind >= world_sz)
-    return;
-
-  if (face_masks[ind] == 0)
-    return;
-
-  const Coord c = dwv.coord(ind);
-  const Cell cell = dwv.readCell(c);
-  const Color color = ELEMENT_COLOR_LUT[cell.elem];
-
-  visible_instances[offsets[ind]] = {
-      c,
-      color,
-      face_masks[ind]
-  };
+    if (ind < list.capacity)
+      list.instances[ind] = {
+          cellCoord(origin, c),
+          color,
+          face_masks[c]
+      };
+  }
 }

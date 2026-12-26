@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 #include "extra/device_resources.hpp"
+#include "renderGL/build_visible.hpp"
 #include "renderGL/render_surface.hpp"
 #include "renderGL/sort.hpp"
 #include "state/state.hpp"
@@ -46,14 +47,6 @@ struct CellInstance {
 };
 
 template<typename T>
-using DeviceBufferPtr = std::unique_ptr<DeviceBuffer<T>>;
-
-template<typename T>
-DeviceBufferPtr<T> makeDeviceBuffer(std::size_t count){
-  return std::make_unique<DeviceBuffer<T>>(count);
-}
-
-template<typename T>
 using DeviceVectorPtr = std::unique_ptr<DeviceVector<T>>;
 
 template<typename T>
@@ -75,10 +68,10 @@ public:
               const std::function<void()> &move_camera = {});
   void packFrame(int width, int height);
   bool isGLContextCurrent() const;
-  // Cells within render_distance of player_pos (x/z); floor not included.
-  DeviceBufferPtr<CellInstance> buildVisibleCells(WorldState &ws,
-                                                  glm::dvec3 player_pos,
-                                                  unsigned render_distance);
+  // Fills opaque_instances and transparent_instances; floor not included.
+  // Holds world_mutex only while reading the world.
+  void buildVisibleCells(WorldState &ws, std::mutex &world_mutex,
+                         glm::dvec3 player_pos, unsigned render_distance);
   static RendererGL &instance();
   static void shutdown();
   // Surface used by this thread's renderer. Defaults to GameWindow; call
@@ -100,8 +93,7 @@ public:
 private:
   RendererGL();
   static std::unique_ptr<RendererGL> &threadInstance();
-  DeviceBufferPtr<CellInstance> splitTransparentCells(DeviceBufferPtr<CellInstance> visible_instances);
-  void sortTransparentCells(DeviceBufferPtr<CellInstance> transparent_instances, glm::mat4 view);
+  void sortTransparentCells(glm::mat4 view);
   // One quad for the floor below the world, covering render_distance.
   void drawFloor(const glm::mat4 &vp, glm::dvec3 player_pos,
                  unsigned render_distance);
@@ -115,7 +107,11 @@ private:
   GLuint floor_vao = 0;
 
   DeviceVectorPtr<CellInstance> opaque_instances;
+  // Only the first transparent_ct elements are valid.
+  DeviceBuffer<CellInstance> transparent_instances{0};
+  unsigned transparent_ct = 0;
   DeviceVectorPtr<CellInstance> transparent_instances_sorted;
+  DeviceBuffer<meep::visible::Counts> visible_counts{1};
   meep::sort::Scratch sort_scratch;
 
   LightSource ls{

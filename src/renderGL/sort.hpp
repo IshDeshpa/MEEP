@@ -17,10 +17,6 @@ struct Scratch {
   DeviceBuffer<std::uint8_t> temp{0};
 };
 
-// Makes room for at least count elements. Does not keep the contents.
-template <typename T>
-void reserve(DeviceBuffer<T> &buffer, std::size_t count, cudaStream_t stream);
-
 // Stable sort from the largest key to the smallest. Leaves the input alone and
 // writes the sorted values to out, which must not overlap it. The GPU version
 // returns before the work on stream has finished.

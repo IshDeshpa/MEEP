@@ -7,6 +7,7 @@
 
 #include "check.hpp"
 #include <cuda_runtime.h>
+#include <bit>
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
@@ -81,6 +82,14 @@ public:
     return sz * sizeof(T);
   }
 
+  // Makes room for at least count elements. Does not keep the contents.
+  void reserve(std::size_t count, cudaStream_t stream) {
+    if (count <= sz) return;
+    CUDA_CHECK(cudaStreamSynchronize(stream)); // Earlier work may still use the old memory.
+    DeviceBuffer larger(std::bit_ceil(count));
+    std::swap(*this, larger);
+  }
+
   // Copies one element from device memory to the host.
   T get(std::size_t index) const {
     if (index >= sz)
@@ -151,6 +160,10 @@ public:
 
   std::size_t size() const {
     return sz;
+  }
+
+  std::size_t capacity() const {
+    return cap;
   }
 
   // Records elements written through data(); does not initialize them.

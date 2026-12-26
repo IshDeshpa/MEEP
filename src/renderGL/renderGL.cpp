@@ -111,37 +111,20 @@ void RendererGL::render(
     WorldState &ws,
     std::mutex &world_mutex,
     const std::function<void()> &move_camera) {
-  DeviceBufferPtr<CellInstance> visible_instances;
-
   // Snapshot once so cell visibility and the floor agree.
   const unsigned render_distance =
       RENDER_DISTANCE.load(std::memory_order_relaxed);
 
   const glm::dvec3 player_pos = CameraGL::instance().getPos();
 
-  {
-    std::lock_guard lock(world_mutex);
-    visible_instances =
-        buildVisibleCells(ws, player_pos, render_distance);
-
-    // Finish world reads before allowing updates or buffer swaps.
-    CUDA_CHECK(cudaStreamSynchronize(render_stream));
-  }
+  buildVisibleCells(ws, world_mutex, player_pos, render_distance);
 
   if (move_camera)
     move_camera();
 
   glm::mat4 view = glm::mat4(CameraGL::instance().getV());
 
-  if (visible_instances) {
-    auto transparent =
-        splitTransparentCells(std::move(visible_instances));
-
-    sortTransparentCells(std::move(transparent), view);
-  } else {
-    opaque_instances->setSize(0);
-    transparent_instances_sorted->setSize(0);
-  }
+  sortTransparentCells(view);
 
   const GLsizei index_count =
       checkedGLsizei(Cube::indices.size());

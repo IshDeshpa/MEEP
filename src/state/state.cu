@@ -409,6 +409,22 @@ DeviceWorldView WorldState::deviceView() const {
     return device_view;
 }
 
+__host__ __device__
+bool CubeTile::isAir() const noexcept {
+    uint64_t bits;
+    memcpy(&bits, this, sizeof(bits));
+    return (bits & UINT64_C(0x0F0F0F0F0F0F0F0F)) == 0; // Low nibble: element.
+}
+
+__host__ __device__
+Coord DeviceWorldView::tileOrigin(uint32_t phase, uint32_t tile_id) const noexcept {
+    const uint32_t tiles_y = tilesY(phase), tiles_z = tilesZ(phase);
+    const uint32_t row = tile_id / tiles_z;
+    return Coord(static_cast<int>(2 * (row / tiles_y) + phase) - 1,
+                 static_cast<int>(2 * (row % tiles_y) + phase) - 1,
+                 static_cast<int>(2 * (tile_id % tiles_z) + phase) - 1);
+}
+
 #ifdef MEEP_FEATURE_DIRTY
 void WorldState::updateActiveTiles(std::size_t tick) {
     if (tick & 1) return; // Activity stays fixed for both x/z orientations.
@@ -679,6 +695,15 @@ __device__
 CubeTile DeviceWorldView::readTile(Coord c) const noexcept {
     return readTile(static_cast<uint32_t>(c.x), static_cast<uint32_t>(c.y),
                     static_cast<uint32_t>(c.z));
+}
+
+__device__
+CubeTile DeviceWorldView::readTile(uint32_t phase, uint32_t tile_id) const noexcept {
+#ifdef MEEP_FEATURE_TILEMAJOR
+    return reinterpret_cast<const CubeTile*>(phase == 0 ? tiles[0] : tiles[1])[tile_id];
+#else
+    return readTile(tileOrigin(phase, tile_id));
+#endif
 }
 
 __device__

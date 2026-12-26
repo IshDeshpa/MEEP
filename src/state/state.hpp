@@ -43,6 +43,7 @@ struct Cell {
 
 struct alignas(8) CubeTile {
   Cell cells[8];
+  MEEP_HOST_DEVICE bool isAir() const noexcept;
 #ifdef MEEP_FEATURE_DIRTY
   // Equality compares material IDs only; reserved state bits are ignored.
   MEEP_HOST_DEVICE
@@ -101,11 +102,31 @@ struct DeviceWorldView {
                std::uint32_t& idx) const noexcept;
 #endif
 
+  // Phase whose tiles hold the newest copy of every visible cell. Row-major
+  // builds have one copy; phase 1 skips most of the shell.
+  MEEP_HOST_DEVICE std::uint32_t livePhase() const noexcept {
+#ifdef MEEP_FEATURE_TILEMAJOR
+    return live_phase;
+#else
+    return 1;
+#endif
+  }
+  // Visible coords of a tile's first cell (-1 is the shell).
+  MEEP_HOST_DEVICE
+  Coord tileOrigin(std::uint32_t phase, std::uint32_t tile_id) const noexcept;
+
   MEEP_HOST_DEVICE std::uint32_t visibleN() const noexcept { return n_pad - 2; }
   MEEP_HOST_DEVICE std::uint32_t visibleM() const noexcept { return m_pad - 2; }
   MEEP_HOST_DEVICE std::uint32_t visibleK() const noexcept { return k_pad - 2; }
   MEEP_HOST_DEVICE std::uint32_t size() const noexcept {
     return visibleN() * visibleM() * visibleK();
+  }
+
+  // False for the shell.
+  MEEP_HOST_DEVICE bool isVisible(Coord c) const noexcept {
+    return static_cast<std::uint32_t>(c.x) < visibleN() &&
+           static_cast<std::uint32_t>(c.y) < visibleM() &&
+           static_cast<std::uint32_t>(c.z) < visibleK();
   }
 
   // Visible coords (-1 / size reach the shell) -> row-major padded index.
@@ -126,6 +147,7 @@ struct DeviceWorldView {
   MEEP_DEVICE CubeTile readTile(std::uint32_t x, std::uint32_t y,
                                 std::uint32_t z) const noexcept;
   MEEP_DEVICE CubeTile readTile(Coord c) const noexcept;
+  MEEP_DEVICE CubeTile readTile(std::uint32_t phase, std::uint32_t tile_id) const noexcept;
   MEEP_DEVICE void writeCell(std::uint32_t x, std::uint32_t y,
                              std::uint32_t z, Cell cell) const noexcept;
   MEEP_DEVICE void writeCell(Coord c, Cell cell) const noexcept;

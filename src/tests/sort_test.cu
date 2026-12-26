@@ -84,7 +84,7 @@ int main(int argc, char **argv){
         double elapsed_ms = 0;
         for (unsigned repetition = 0; repetition < repetitions; ++repetition) {
           const auto start = std::chrono::steady_clock::now();
-          meep::transparent_sort::sort(device_input, device_output.data(), view, scratch, stream, selector);
+          meep::transparent_sort::sort(device_input.data(), device_output.data(), size, view, scratch, stream, selector);
           CUDA_CHECK(cudaStreamSynchronize(stream));
           const auto finish = std::chrono::steady_clock::now();
           elapsed_ms += std::chrono::duration<double, std::milli>(finish - start).count();

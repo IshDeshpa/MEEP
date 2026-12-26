@@ -5,18 +5,9 @@
 #include <cub/device/device_radix_sort.cuh>
 
 #include <algorithm>
-#include <bit>
 #include <numeric>
 #include <type_traits>
 #include <vector>
-
-template <typename T>
-void meep::sort::reserve(DeviceBuffer<T> &buffer, std::size_t count, cudaStream_t stream) {
-  if (count <= buffer.size()) return;
-  CUDA_CHECK(cudaStreamSynchronize(stream)); // Earlier work may still use the old memory.
-  DeviceBuffer<T> larger(std::bit_ceil(count));
-  std::swap(buffer, larger);
-}
 
 template <typename T>
 static void sortCPU(const meep::sort::Key *keys, const T *values, T *out,
@@ -41,7 +32,7 @@ static void sortCPU(const meep::sort::Key *keys, const T *values, T *out,
 template <typename T>
 static void sortGPU(const meep::sort::Key *keys, const T *values, T *out,
                     unsigned count, meep::sort::Scratch &scratch, cudaStream_t stream) {
-  meep::sort::reserve(scratch.sorted_keys, count, stream);
+  scratch.sorted_keys.reserve(count, stream);
 
   // The first call only reports how much temporary memory the sort needs.
   const auto run = [&](void *temp, std::size_t &temp_bytes) {
@@ -51,7 +42,7 @@ static void sortGPU(const meep::sort::Key *keys, const T *values, T *out,
   };
   std::size_t temp_bytes = 0;
   run(nullptr, temp_bytes);
-  meep::sort::reserve(scratch.temp, temp_bytes, stream);
+  scratch.temp.reserve(temp_bytes, stream);
   run(scratch.temp.data(), temp_bytes);
 }
 
@@ -66,6 +57,5 @@ void meep::sort::sort(const Key *keys, const T *values, T *out, unsigned count,
     sortGPU(keys, values, out, count, scratch, stream);
 }
 
-template void meep::sort::reserve<meep::sort::Key>(DeviceBuffer<Key> &, std::size_t, cudaStream_t);
 template void meep::sort::sort<CellInstance>(const Key *, const CellInstance *, CellInstance *, unsigned, Scratch &, cudaStream_t, Selector);
 template void meep::sort::sort<int>(const Key *, const int *, int *, unsigned, Scratch &, cudaStream_t, Selector);
