@@ -1,4 +1,7 @@
-// One world tick: a port of updateTile in state/state.cu, with the same results.
+// One world tick. The world is cut into 2x2x2 tiles in two ways (phases), one cell apart.
+// Each tile updates on its own, one pair of vertical 2x2 faces at a time, by looking up
+// the face's four elements in the rule table (state/lut_gen.py).
+//
 // world.cpp prepends the LIFECYCLE_*, EXPLOSION and EXPLOSION_GROWTH_AGE constants.
 //
 // A tile is 8 cells, one byte each (age << 4 | element), in cell order
@@ -15,6 +18,7 @@ struct Params {
   age_epoch: u32,
   tick: u32,
   row_width: u32,     // Threads per dispatch row.
+  wake_all: u32,      // DIRTY only.
 }
 
 const AGE_ALL = 1u; // Any other nonzero age_step ages explosions only.
@@ -39,25 +43,26 @@ fn lifecycleNibble(table: vec2u, element: u32) -> u32 {
   return (select(table.x, table.y, element >= 8u) >> (4u * (element & 7u))) & 15u;
 }
 
-// Ages four cells and applies their lifecycles.
+// Ages four cells and applies their lifecycles. Elements that never expire keep
+// their age: nothing reads it.
 fn ageWord(word: u32, random_key: u32) -> u32 {
   var result = 0u;
   for (var lane = 0u; lane < 4u; lane++) {
     let cell = (word >> (8u * lane)) & 0xFFu;
     let element = cell & 15u;
-    if (params.age_step != AGE_ALL && element != EXPLOSION) {
+    let lifetime = lifecycleNibble(LIFECYCLE_LIFETIME, element);
+    if (lifetime == 0u || (params.age_step != AGE_ALL && element != EXPLOSION)) {
       result |= cell << (8u * lane);
       continue;
     }
 
     let age = min((cell >> 4u) + 1u, 15u);
-    let lifetime = lifecycleNibble(LIFECYCLE_LIFETIME, element);
     // Thresholds out of 8: 1, 2, 4, 6, and 8 for always.
     let code = lifecycleNibble(LIFECYCLE_PROBABILITY, element);
     let threshold = select((0x06040201u >> (8u * (code & 3u))) & 0xFFu, 8u, code == 4u);
     let roll = hash(random_key ^ (0x9E3779B9u * (lane + 1u))) & 7u;
 
-    let expired = lifetime != 0u && age >= lifetime && roll < threshold;
+    let expired = age >= lifetime && roll < threshold;
     let next = select((age << 4u) | element, lifecycleNibble(LIFECYCLE_NEXT, element), expired);
     result |= next << (8u * lane);
   }
@@ -74,12 +79,14 @@ fn explosionFading(word: u32) -> bool {
 
 // A face word holds bottom-left, bottom-right, top-left, top-right, from byte 0.
 // Face position p (top-left first, as in lut_gen.py) is therefore byte p ^ 2.
-fn faceTransition(face: u32, roll: u32) -> u32 {
-  let index = ((face >> 4u) & 0xF000u) | ((face >> 16u) & 0x0F00u) |
-              ((face << 4u) & 0x00F0u) | ((face >> 8u) & 0x000Fu);
+fn faceIndex(face: u32) -> u32 {
+  return ((face >> 4u) & 0xF000u) | ((face >> 16u) & 0x0F00u) |
+         ((face << 4u) & 0x00F0u) | ((face >> 8u) & 0x000Fu);
+}
 
+fn faceTransition(face: u32, roll: u32) -> u32 {
   // 64-bit entry: two 28-bit outcomes, then a 2-bit odds code.
-  let entry = lut[index];
+  let entry = lut[faceIndex(face)];
   let code = (entry.y >> 24u) & 3u;
   let threshold = (0x20100401u >> (8u * code)) & 0xFFu;
   let outcome = select(entry.x, (entry.x >> 28u) | (entry.y << 4u), roll >= threshold);
@@ -97,6 +104,20 @@ fn faceTransition(face: u32, roll: u32) -> u32 {
 const LOW = 0x00FF00FFu;
 const HIGH = 0xFF00FF00u;
 
+// The tile's two faces for this tick's orientation. X faces are the two words already;
+// Z faces are cells (1, 5, 3, 7) and (0, 4, 2, 6).
+fn splitFaces(tile: vec2u) -> vec2u {
+  if (params.orientation == 0u) { return tile; }
+  return vec2u(((tile.x >> 8u) & LOW) | (tile.y & HIGH),
+               (tile.x & LOW) | ((tile.y & LOW) << 8u));
+}
+
+fn joinFaces(faces: vec2u) -> vec2u {
+  if (params.orientation == 0u) { return faces; }
+  return vec2u((faces.y & LOW) | ((faces.x & LOW) << 8u),
+               ((faces.y >> 8u) & LOW) | (faces.x & HIGH));
+}
+
 fn advance(input: vec2u, tile_id: u32) -> vec2u {
   let tile_hash = hash(tile_id);
   var tile = input;
@@ -105,26 +126,14 @@ fn advance(input: vec2u, tile_id: u32) -> vec2u {
     tile = vec2u(ageWord(tile.x, key), ageWord(tile.y, key ^ 0xA511E9B3u));
   }
 
-  // X faces are the two words already; Z faces are cells (1, 5, 3, 7) and (0, 4, 2, 6).
-  var faces = tile;
-  if (params.orientation == 1u) {
-    faces = vec2u(((tile.x >> 8u) & LOW) | (tile.y & HIGH),
-                  (tile.x & LOW) | ((tile.y & LOW) << 8u));
-  }
-
   let key = params.tick ^ tile_hash;
   // Without an age limit on growth, a blast would never end. A roll of 63 is
   // always the normal outcome.
   let fading = explosionFading(tile.x) || explosionFading(tile.y);
   let roll_x = select(hash(key ^ 0xD1B54A35u) & 63u, 63u, fading);
   let roll_y = select(hash(key ^ 0x94D049BBu) & 63u, 63u, fading);
-  faces = vec2u(faceTransition(faces.x, roll_x), faceTransition(faces.y, roll_y));
-
-  if (params.orientation == 1u) {
-    return vec2u((faces.y & LOW) | ((faces.x & LOW) << 8u),
-                 ((faces.y >> 8u) & LOW) | (faces.x & HIGH));
-  }
-  return faces;
+  let faces = splitFaces(tile);
+  return joinFaces(vec2u(faceTransition(faces.x, roll_x), faceTransition(faces.y, roll_y)));
 }
 
 // First tick of a phase: collect the tile's cells from the other phase's tiles.
@@ -156,17 +165,18 @@ fn gatherTile(tile_id: u32) -> vec2u {
   return tile;
 }
 
+fn loadTile(tile_id: u32) -> vec2u {
+  if (params.face_phase == 0u) { return gatherTile(tile_id); }
+  return own[tile_id];
+}
+
 @compute @workgroup_size(256)
 fn updateTile(@builtin(global_invocation_id) id: vec3u) {
   let tile_id = id.y * params.row_width + id.x;
   if (tile_id >= params.tile_count) { return; }
 
-  if (params.face_phase == 0u) {
-    // Must write: own holds the previous visit's cells.
-    own[tile_id] = advance(gatherTile(tile_id), tile_id);
-  } else {
-    let before = own[tile_id];
-    let after = advance(before, tile_id);
-    if (any(after != before)) { own[tile_id] = after; }
-  }
+  let before = loadTile(tile_id);
+  let after = advance(before, tile_id);
+  // The first tick must write: own holds the previous visit's cells.
+  if (params.face_phase == 0u || any(after != before)) { own[tile_id] = after; }
 }

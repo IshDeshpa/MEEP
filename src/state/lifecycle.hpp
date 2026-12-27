@@ -4,7 +4,6 @@
 
 // Cell lifecycles: the single source, edit freely (lifetime 1-15, rebuild).
 // Unlisted elements never change; AIR must not get a lifecycle.
-// Plain C++, shared by the CUDA and WebGPU ticks.
 
 // Probability codes 0-3: 12.5%, 25%, 50%, 75%. ALWAYS_TRANSITION preserves
 // deterministic transitions.

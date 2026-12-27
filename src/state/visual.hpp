@@ -1,26 +1,15 @@
 #pragma once
 
-#include "state/state.hpp"
-#include "extra/enum_lut.hpp"
+#include "state/element.hpp"
 
-enum class Direction : std::uint8_t {
-  X_PLUS = 0, X_MINUS, Y_PLUS, Y_MINUS, Z_PLUS, Z_MINUS, COUNT
-};
+#include <cstdint>
 
 struct Color {
-  uint8_t r, g, b, a;
+  std::uint8_t r, g, b, a;
 };
 
-DEFINE_ENUM_LUT(DIRECTION_LUT, Direction, glm::vec3,
-  glm::vec3(1, 0, 0),
-  glm::vec3(-1, 0, 0),
-  glm::vec3(0, 1, 0),
-  glm::vec3(0, -1, 0),
-  glm::vec3(0, 0, 1),
-  glm::vec3(0, 0, -1),
-);
-
-DEFINE_ENUM_LUT_SIZED(ELEMENT_COLOR_LUT, Element, Color, ELEMENT_COUNT,
+// By element.
+inline constexpr Color ELEMENT_COLORS[ELEMENT_COUNT] = {
     {  0,   0,   0,   0}, // AIR
     { 30, 140, 255,  76}, // WATER
     {110,  70,  50, 255}, // EARTH
@@ -37,8 +26,7 @@ DEFINE_ENUM_LUT_SIZED(ELEMENT_COLOR_LUT, Element, Color, ELEMENT_COUNT,
     {100, 100, 110, 255}, // BLOCK
     {210, 210, 200, 255}, // EMITTER
     { 110, 25, 160, 255}, // VOID
-);
+};
 
 // Floor drawn one layer below the visible world, out to render distance.
-constexpr Color PADDING_FLOOR_COLOR{100, 100, 100, 255};
-
+inline constexpr Color PADDING_FLOOR_COLOR{100, 100, 100, 255};

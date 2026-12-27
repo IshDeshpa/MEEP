@@ -163,7 +163,7 @@ FACE_ELEMENT_MASK = (1 << FACE_ELEMENT_BITS) - 1
 # these are chances for choosing A while the remaining prob would choose B
 PROBABILITY_BITS = 2
 
-# Thresholds out of 64: 1.6%, 6.25%, 25%, 50%. Mirrored in lut.cu/lut.hpp.
+# Thresholds out of 64: 1.6%, 6.25%, 25%, 50%. Mirrored in faceTransition() in tick.wgsl.
 PROBABILITY_SCALE = 64
 PROBABILITY_THRESHOLDS = (1, 4, 16, 32)
 
